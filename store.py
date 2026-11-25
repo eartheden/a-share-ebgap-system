@@ -122,7 +122,8 @@ def db_init():
                 lu_codes TEXT,
                 created_at TEXT DEFAULT (datetime('now','localtime'))
             )''')
-        _ensure_cols(c, 'zt_daily', [('lu_codes', 'TEXT')])
+        _ensure_cols(c, 'zt_daily', [('lu_codes', 'TEXT'), ('broken', 'INTEGER'),
+                                     ('broken_rate', 'REAL')])
         c.execute('''
             CREATE TABLE IF NOT EXISTS zt_picks (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -145,6 +146,7 @@ def db_init():
                 created_at TEXT DEFAULT (datetime('now','localtime')),
                 UNIQUE(date, user_id, code)
             )''')
+        _ensure_cols(c, 'zt_picks', [('fund', 'REAL'), ('zbc', 'INTEGER'), ('fbt', 'TEXT')])
         c.execute('CREATE INDEX IF NOT EXISTS idx_ztpicks_user_date ON zt_picks(user_id, date)')
         c.execute('''
             CREATE TABLE IF NOT EXISTS daily_advice (

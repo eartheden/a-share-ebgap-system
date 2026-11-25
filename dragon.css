@@ -19,21 +19,24 @@
   background: rgba(56,189,248,.06); border-left: 2px solid var(--acc);
   font-size: 11.5px; line-height: 1.6; color: var(--ink3);
 }
+.dg-note b { color: var(--ink2); font-weight: 500; }
 
 /* KPI：紧凑一行，数字大而醒目 */
-.dg-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-bottom: 12px; }
+.dg-kpis { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 9px; margin-bottom: 12px; }
 .dg-kpi {
-  padding: 11px 14px; border-radius: 8px;
+  padding: 10px 12px; border-radius: 8px;
   background: var(--card); border: 1px solid var(--line);
-  display: flex; align-items: baseline; justify-content: space-between; gap: 8px;
+  display: flex; align-items: baseline; justify-content: space-between; gap: 6px;
 }
-.dg-kpi i { font-style: normal; font-size: 11.5px; color: var(--ink3); white-space: nowrap; }
-.dg-kpi b { font-size: 20px; font-weight: 600; color: var(--ink); line-height: 1.1; }
+.dg-kpi i { font-style: normal; font-size: 11px; color: var(--ink3); white-space: nowrap; }
+.dg-kpi b { font-size: 19px; font-weight: 600; color: var(--ink); line-height: 1.1; }
 .dg-kpi.ice b { color: #85B7EB; }
 .dg-kpi.start b { color: #5DCAA5; }
 .dg-kpi.ferment b { color: #FAC775; }
 .dg-kpi.peak b { color: #F09595; }
 .dg-kpi.ebb b { color: #B4B2A9; }
+.dg-kpi.warn b { color: #F09595; }
+.dg-kpi.ok b { color: #5DCAA5; }
 
 .dg-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 12px; }
 .dg-card { padding: 13px 16px 15px; border-radius: 9px; background: var(--card); border: 1px solid var(--line); }
@@ -75,14 +78,22 @@
 }
 .dg-trend-empty b { display: block; color: var(--ink2); font-weight: 500; font-size: 12.5px; margin-bottom: 3px; }
 
-/* 候选表：紧行高、清晰层级 */
+/* 候选表：固定列宽，理由列吃掉剩余空间。
+   之前用 auto 布局，"连板"里的标签把列撑宽，反而把"入选理由"挤成三行。 */
 .dg-picks { overflow-x: auto; }
-.dg-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.dg-table { width: 100%; min-width: 880px; table-layout: fixed; border-collapse: collapse; font-size: 12px; }
 .dg-table th {
   text-align: left; padding: 7px 9px; color: var(--ink3); font-weight: 400; font-size: 10.5px;
   border-bottom: 1px solid var(--line); white-space: nowrap;
 }
 .dg-table td { padding: 8px 9px; border-bottom: 1px solid var(--line2); color: var(--ink2); vertical-align: middle; }
+.dg-table .c-score { width: 56px; }
+.dg-table .c-name { width: 106px; }
+.dg-table .c-board { width: 94px; }
+.dg-table .c-fund { width: 96px; }
+.dg-table .c-pct { width: 72px; }
+.dg-table .c-inflow { width: 88px; }
+.dg-table .c-act { width: 84px; text-align: right; }
 .dg-table tbody tr:hover { background: rgba(255,255,255,.025); }
 .dg-table tr:last-child td { border-bottom: 0; }
 .dg-table td b { color: var(--ink); font-weight: 500; }
@@ -91,9 +102,43 @@
 .dg-score.high { background: rgba(240,149,149,.16); color: #F09595; }
 .dg-score.mid { background: rgba(250,199,117,.16); color: #FAC775; }
 .dg-score.low { background: var(--side2); color: var(--ink3); }
-.dg-board { color: #F09595; font-weight: 500; }
-.dg-unknown { color: var(--ink3); border-bottom: 1px dotted var(--ink3); cursor: help; }
+.dg-board { color: #F09595; font-weight: 500; white-space: nowrap; }
+.dg-board.hi {
+  display: inline-block; padding: 1px 6px; border-radius: 4px;
+  background: rgba(240,149,149,.16); color: #F09595;
+}
+.dg-board.guess {
+  color: var(--ink3); border-bottom: 1px dotted var(--ink3); cursor: help;
+}
+.dg-first { color: var(--ink3); white-space: nowrap; }
+.dg-zb {
+  display: inline-block; margin-left: 4px; padding: 0 4px; border-radius: 3px;
+  font-size: 9.5px; line-height: 1.5;
+  background: rgba(250,199,117,.14); color: #FAC775;
+}
+.dg-fund { color: var(--ink); font-weight: 500; white-space: nowrap; }
+.dg-fund i { font-style: normal; font-size: 10px; color: var(--ink3); margin-left: 1px; }
+.dg-ratio {
+  display: inline-block; margin-left: 5px; padding: 0 4px; border-radius: 3px;
+  font-size: 9.5px; font-weight: 400;
+  background: rgba(93,202,165,.14); color: #5DCAA5;
+}
+.dg-na { color: var(--ink3); }
 .dg-table th sup { color: var(--ink3); font-size: 9px; cursor: help; }
+
+/* 连板梯队：几板有几只 */
+.dg-ladder { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line2); }
+.dg-lad-h { font-size: 10.5px; color: var(--ink3); margin-bottom: 7px; }
+.dg-lad-row { display: flex; align-items: center; gap: 8px; margin-bottom: 5px; }
+.dg-lad-k {
+  flex: 0 0 40px; font-size: 10.5px; color: var(--ink2);
+  font-variant-numeric: tabular-nums;
+}
+.dg-lad-k.hi { color: #F09595; font-weight: 500; }
+.dg-lad-track { flex: 1; height: 7px; border-radius: 3px; background: var(--side2); overflow: hidden; }
+.dg-lad-track i { display: block; height: 100%; border-radius: 3px; background: var(--acc); opacity: .45; }
+.dg-lad-track i.hi { background: #F09595; opacity: .65; }
+.dg-lad-n { flex: 0 0 26px; text-align: right; font-size: 10.5px; color: var(--ink3); font-variant-numeric: tabular-nums; }
 .dg-out { color: #F09595; }
 .dg-risk-row { background: rgba(240,149,149,.04); }
 .dg-risk-title {
@@ -101,10 +146,16 @@
   border-top: 1px solid var(--line); margin-top: 4px;
 }
 .dg-up { color: #ff6b81; font-weight: 500; }
-.dg-reason { font-size: 10.5px; color: var(--ink3); max-width: 260px; line-height: 1.5; }
+.dg-reason { font-size: 10.5px; color: var(--ink3); line-height: 1.55; }
 .dg-empty { margin: 0; padding: 22px 0; text-align: center; color: var(--ink3); font-size: 12px; }
+.dg-risk-more { margin-top: 8px; text-align: center; }
 
+@media (max-width: 1240px) {
+  .dg-kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
 @media (max-width: 1100px) {
-  .dg-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .dg-grid { grid-template-columns: 1fr; }
+}
+@media (max-width: 760px) {
+  .dg-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }

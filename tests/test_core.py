@@ -17,7 +17,8 @@ sys.path.insert(0, ROOT)
 
 import auth
 import store
-from market import dragon_emotion_label, dragon_score, _limit_board
+from market import (dragon_emotion_label, dragon_score, _limit_board,
+                    zt_broken_rate, _pool_row)
 
 
 class TestDatabase(unittest.TestCase):
@@ -99,6 +100,45 @@ class TestBoardThreshold(unittest.TestCase):
         self.assertEqual(_limit_board('300750', '宁德时代'), 20.0)
         self.assertEqual(_limit_board('688001', '科创股票'), 20.0)
         self.assertEqual(_limit_board('000001', 'ST某某'), 5.0)
+
+
+class TestZtPool(unittest.TestCase):
+    """东财涨停池：连板数/封单额/炸板次数是这次改造的核心数据，
+    单位换错或字段漏取都会让"连板"重新变成假的。"""
+
+    def test_broken_rate(self):
+        self.assertEqual(zt_broken_rate(51, 30), 37.0)
+        self.assertIsNone(zt_broken_rate(0, 0))
+
+    def test_pool_row_unit(self):
+        """价格单位是分、金额单位是元，必须换算成元/亿元"""
+        r = _pool_row({'c': '600814', 'n': '杭州解百', 'p': 835, 'zdp': 10.01, 'lbc': 3,
+                       'fund': 246000000, 'amount': 332000000, 'ltsz': 5000000000,
+                       'hs': 5.4, 'zbc': 0, 'fbt': 92500, 'hybk': '一般零售',
+                       'zttj': {'days': 5, 'ct': 3}})
+        self.assertEqual(r['price'], 8.35)
+        self.assertEqual(r['board'], 3)
+        self.assertEqual(r['fund'], 2.46)
+        self.assertEqual(r['fcap'], 50.0)
+        self.assertEqual(r['fbt'], '09:25')
+        self.assertEqual(r['zt_ct'], 3)
+
+    def test_fund_drives_score(self):
+        """封得死的必须比虚板分高：封单 3 亿/成交 1 亿 vs 封单 0.1 亿/成交 10 亿"""
+        base = {'turnover': 10.0, 'fcap': 80.0, 'inflow': 1.0}
+        dead = dict(base, fund=3.0, amount=1.0)
+        weak = dict(base, fund=0.1, amount=10.0)
+        self.assertGreater(dragon_score(dead, 1, 0), dragon_score(weak, 1, 0))
+
+    def test_zbc_penalized(self):
+        """炸过板的封板质量差，分数必须更低"""
+        base = {'turnover': 5.0, 'fcap': 100.0, 'inflow': 0.2, 'fund': 0.2, 'amount': 5.0}
+        self.assertLess(dragon_score(dict(base, zbc=3), 1, 0), dragon_score(base, 1, 0))
+
+    def test_no_fund_does_not_crash(self):
+        """数据源没给封单额时跳过该项，不能崩也不能当 0 扣分"""
+        bare = {'turnover': 8.0, 'fcap': 60.0, 'inflow': 0.5}
+        self.assertGreater(dragon_score(bare, 1, 0), 0)
 
 
 if __name__ == '__main__':

@@ -1,15 +1,16 @@
 /* ============================================================
    11 · 龙头战法 · 情绪周期与选股清单  (dragon.js)
    ------------------------------------------------------------
-   纯自有数据：每次点「生成今日清单」由后端抓一次涨停快照，
-   打分落库，然后展示情绪周期看板 + 候选清单 + 一键虚拟买入。
+   数据源：东财涨停池 / 炸板池 / 跌停池（连板数、封单额、炸板次数
+   都是接口直接给的字段），资金流与流通市值取自腾讯全市场扫描。
+   连板数不再靠"连续出现在涨停名单的天数"推断。
    虚拟买入复用 paper.js 的 EB_PAPER.buy()，持仓口径与选股引擎完全一致。
    对外接口：window.EB_DRAGON
    ============================================================ */
 (function () {
   'use strict';
 
-  var S = { loaded: false, loading: false, series: [], picks: [], meta: null, error: null };
+  var S = { loaded: false, loading: false, series: [], picks: [], meta: null, error: null, showAllRisk: false };
 
   function el(id) { return document.getElementById(id); }
   function esc(s) {
@@ -37,14 +38,15 @@
     if (!v.dataset.built) {
       v.innerHTML =
         '<div class="dg-head">' +
-        '<div><h1>龙头战法</h1><p class="dg-sub">用自有数据验证情绪周期 · 生成选股清单 · 一键虚拟买入</p></div>' +
+        '<div><h1>龙头战法</h1><p class="dg-sub">情绪周期 · 连板梯队 · 封单质量 → 生成选股清单 · 一键虚拟买入</p></div>' +
         '<button class="dg-btn main" id="dg-gen">生成今日清单</button>' +
         '</div>' +
-        '<div class="dg-note">数据来自每日涨停快照。连板数按「连续出现在涨停名单的天数」推断，封单额不可得时用资金净流入替代——不编造数据。</div>' +
+        '<div class="dg-note" id="dg-note">数据来自东财涨停池：<b>连板数、封单额、炸板次数</b>都是接口直接返回的真实字段，不做推断；涨停家数按东财口径（不含 ST 股，所以会比"市场情绪"页略少）。首次生成会自动补齐最近 15 个交易日的历史，之后每天点一次即可。</div>' +
         '<div class="dg-kpis" id="dg-kpis"></div>' +
         '<div class="dg-grid">' +
         '<section class="dg-card"><div class="dg-card-h"><h2>情绪周期</h2><span id="dg-emotion-now"></span></div>' +
-        '<div id="dg-emotion" class="dg-emotion"></div></section>' +
+        '<div id="dg-emotion" class="dg-emotion"></div>' +
+        '<div id="dg-ladder" class="dg-ladder"></div></section>' +
         '<section class="dg-card"><div class="dg-card-h"><h2>情绪趋势</h2><span>近 30 个交易日</span></div>' +
         '<div id="dg-trend" class="dg-trend"></div></section>' +
         '</div>' +
@@ -78,7 +80,10 @@
   function generate() {
     var btn = $('dg-gen');
     if (!btn) return;
-    btn.disabled = true; btn.textContent = '生成中…';
+    btn.disabled = true;
+    /* 首次生成会并发补齐 15 个交易日的历史（约 5–10 秒），把这件事说出来，
+       否则用户会以为卡死。之后每天只拉当天，1 秒内完成。 */
+    btn.textContent = S.meta ? '生成中…' : '首次生成 · 补齐历史中…';
     api('/api/dragon/snapshot', {}).then(function (res) {
       if (!res || !res.ok) throw new Error((res && res.error) || '生成失败');
       S.meta = res;
@@ -98,18 +103,53 @@
     var kbox = $('dg-kpis'); if (!kbox) return;
     var m = S.meta || (S.series[0]) || {};
     var emo = m.emotion || '—';
+    var brv = Number(m.broken_rate);
+    var brCls = !isFinite(brv) || m.broken_rate == null ? ''
+      : (brv >= 50 ? 'warn' : (brv < 30 ? 'ok' : ''));
     kbox.innerHTML =
       kpi('当日情绪', emo, EMOTION_CLS[emo] || '') +
       kpi('涨停家数', m.limit_up != null ? m.limit_up : '—') +
       kpi('最高连板', m.max_board != null ? m.max_board + ' 板' : '—') +
+      kpi('炸板率', (m.broken_rate != null ? fx(m.broken_rate, 1) + '%' : '—'), brCls) +
       kpi('两市成交', m.amount != null ? fx(m.amount, 0) + ' 亿' : '—');
     var nowTag = $('dg-emotion-now');
     if (nowTag) nowTag.textContent = S.meta ? (S.meta.date + ' 生成')
       : (S.series[0] ? S.series[0].date + ' 存档' : '暂无数据');
 
     paintEmotion();
+    paintLadder();
     paintTrend();
     paintPicks();
+  }
+
+  /* 连板梯队：几板有几只，是判断"高度够不够"最直接的形状。
+     本次生成的取 S.meta.ladder；进来只看历史时从 series[0].board_ladder 解析，
+     这样不用点"生成"也能看到昨天的梯队。 */
+  function paintLadder() {
+    var box = $('dg-ladder'); if (!box) return;
+    var lad = (S.meta && S.meta.ladder) || [];
+    if (!lad.length && S.series[0] && S.series[0].board_ladder) {
+      try { lad = JSON.parse(S.series[0].board_ladder) || []; } catch (e) { lad = []; }
+      /* 老格式存的是连板股明细（含 code），统计成 几板×几只 */
+      if (lad.length && lad[0] && lad[0].code) {
+        var cnt = {};
+        lad.forEach(function (x) { cnt[x.board] = (cnt[x.board] || 0) + 1; });
+        lad = Object.keys(cnt).map(function (k) { return { board: +k, n: cnt[k] }; });
+        lad.sort(function (a, b) { return b.board - a.board; });
+      }
+    }
+    lad = (lad || []).filter(function (x) { return (x.n || 0) > 0; });
+    if (lad.length < 2) { box.innerHTML = ''; return; }
+    /* 条长按"最多的那一档"归一。梯队是按板数降序的，第一行往往是最高板
+       但只有一两只，拿它当分母会让所有条都撑满，反而看不出梯队形状。 */
+    var mx = Math.max.apply(null, lad.map(function (x) { return x.n || 0; }).concat([1]));
+    box.innerHTML = '<div class="dg-lad-h">连板梯队 · 几板有几只</div>' + lad.map(function (x) {
+      return '<div class="dg-lad-row">' +
+        '<span class="dg-lad-k' + (x.board >= 3 ? ' hi' : '') + '">' + x.board + ' 板</span>' +
+        '<span class="dg-lad-track"><i class="' + (x.board >= 3 ? 'hi' : '') +
+        '" style="width:' + Math.max(3, Math.round(x.n / mx * 100)) + '%"></i></span>' +
+        '<span class="dg-lad-n">' + x.n + '</span></div>';
+    }).join('');
   }
 
   function kpi(label, value, cls) {
@@ -130,14 +170,13 @@
     }).join('');
   }
 
+  /* 样本不足时不画柱状图：一天的数据拉成满屏色块，既丑又传达不了趋势信息。 */
   function paintTrend() {
     var box = $('dg-trend'); if (!box) return;
     var arr = S.series.slice().reverse();
-    /* 样本不足时不画柱状图：一天的数据拉成满屏色块，既丑又传达不了趋势信息。
-       少于 3 天明确告诉用户还差几天，比画一根柱子诚实。 */
     if (arr.length < 3) {
       box.innerHTML = '<div class="dg-trend-empty"><b>样本累积中 · ' + arr.length + ' / 3 天</b>' +
-        '每天收盘后点一次「生成今日清单」，攒够 3 天开始显示趋势</div>';
+        '点「生成今日清单」会自动补齐最近 15 个交易日，攒够 3 天开始显示趋势</div>';
       return;
     }
     var color = { '冰点': '#85B7EB', '启动': '#5DCAA5', '发酵': '#FAC775', '高潮': '#F09595', '退潮': '#B4B2A9' };
@@ -146,6 +185,7 @@
       '<div class="dg-bars">' + arr.map(function (d) {
         var h = Math.round((d.limit_up || 0) / max * 100);
         return '<div class="dg-bar-wrap" title="' + esc(d.date) + ' · 涨停 ' + (d.limit_up || 0) +
+          (d.broken_rate != null ? ' · 炸板率 ' + fx(d.broken_rate, 0) + '%' : '') +
           ' · ' + esc(d.emotion || '') + '"><div class="dg-bar" style="height:' + Math.max(4, h) + '%;background:' +
           (color[d.emotion] || '#888780') + '"></div></div>';
       }).join('') + '</div>' +
@@ -162,7 +202,39 @@
       if (meta) meta.textContent = '';
       return;
     }
-    if (meta) meta.textContent = S.picks.length + ' 只 · 按分数排序';
+    if (meta) meta.textContent = S.picks.length + ' 只 · 按分数排序' +
+      (S.meta && S.meta.board_source === 'inferred' ? ' · 连板为推断值' : '') +
+      (S.meta && S.meta.backfill && S.meta.backfill.added ? ' · 已补齐 ' + S.meta.backfill.added + ' 天历史' : '');
+
+    /* 连板列：东财涨停池的 lbc 字段，真实值。
+       只有池子整体抓不到时才退到推断，那时给值加"?"并说明口径——
+       不写"未知"，也不假装它就是真实连板数。 */
+    function boardCell(p) {
+      var n = Number(p.board_num) || 0;
+      var known = !(p.board_known === false || p.board_known === 0);
+      if (!n) return '<span class="dg-first">—</span>';
+      var zb = Number(p.zbc) || 0;
+      var zbTag = zb > 0 ? '<span class="dg-zb" title="今日炸板 ' + zb + ' 次">炸' + zb + '</span>' : '';
+      if (!known) {
+        return '<span class="dg-board guess" title="东财涨停池本次不可用，该值按历史快照推断">' +
+          n + ' 板?</span>' + zbTag;
+      }
+      if (n >= 3) return '<span class="dg-board hi">' + n + ' 板</span>' + zbTag;
+      if (n === 2) return '<span class="dg-board">2 板</span>' + zbTag;
+      return '<span class="dg-first">首板</span>' + zbTag;
+    }
+
+    /* 封单额：判断"封得死不死"最直接的数，接口给的是真实挂单金额。
+       封成比（封单/成交额）≥0.5 才算封得实，低于这个数就是"虚板"。 */
+    function fundCell(p) {
+      if (p.fund == null) return '<span class="dg-na">—</span>';
+      var r = Number(p.fund_ratio);
+      var hasR = isFinite(r) && r > 0;
+      var tip = hasR ? '封单额 / 成交额 = ' + r.toFixed(2) + ' 倍' : '封单额（真实挂单）';
+      return '<span class="dg-fund" title="' + tip + '">' + fx(p.fund, 2) + '<i>亿</i>' +
+        (hasR && r >= 0.5 ? '<span class="dg-ratio">' + fx(r, 1) + '×</span>' : '') + '</span>';
+    }
+
     function rowHtml(p) {
       var sc = Number(p.score) || 0;
       var cls = sc >= 70 ? 'high' : (sc >= 55 ? 'mid' : 'low');
@@ -170,24 +242,42 @@
       return '<tr' + (risk ? ' class="dg-risk-row"' : '') + '>' +
         '<td><span class="dg-score ' + (risk ? 'low' : cls) + '">' + fx(sc, 0) + '</span></td>' +
         '<td><b>' + esc(p.name) + '</b><br><span class="dg-code">' + esc(p.code) + '</span></td>' +
-        '<td>' + (p.board_known ? (p.board_num > 1 ? '<span class="dg-board">' + p.board_num + ' 板</span>' : '首板')
-          : '<span class="dg-unknown" title="历史样本不足，无法判断是否连板">未知</span>') + '</td>' +
+        '<td>' + boardCell(p) + '</td>' +
+        '<td>' + fundCell(p) + '</td>' +
         '<td class="dg-up">' + pct(p.pct) + '</td>' +
-        '<td>' + fx(p.turnover, 1) + '%</td>' +
-        '<td class="' + (risk ? 'dg-out' : '') + '">' + fx(p.inflow, 2) + ' 亿</td>' +
+        '<td class="' + (risk ? 'dg-out' : '') + '">' + (p.inflow == null ? '—' : fx(p.inflow, 2) + ' 亿') + '</td>' +
         '<td class="dg-reason">' + esc(p.reason) + '</td>' +
         '<td><button class="dg-btn mini" data-code="' + esc(p.code) + '">虚拟买入</button></td>' +
         '</tr>';
     }
     var head = '<table class="dg-table"><thead><tr>' +
-      '<th>评分</th><th>名称 / 代码</th><th>连板</th><th>涨幅<sup title="低价股按分取整，实际涨幅可能略超 10%">?</sup></th>' +
-      '<th>换手</th><th>主力资金</th><th>入选理由</th><th></th></tr></thead><tbody>';
+      '<th class="c-score">评分</th><th class="c-name">名称 / 代码</th>' +
+      '<th class="c-board">连板</th><th class="c-fund">封单</th>' +
+      '<th class="c-pct">涨幅<sup title="低价股按分取整，实际涨幅可能略超 10%">?</sup></th>' +
+      '<th class="c-inflow">主力资金</th><th>入选理由</th><th class="c-act"></th>' +
+      '</tr></thead><tbody>';
     var picks = S.picks.filter(function (p) { return p.flag !== 'risk'; });
     var risks = S.picks.filter(function (p) { return p.flag === 'risk'; });
-    box.innerHTML = head + picks.map(rowHtml).join('') + '</tbody></table>' +
-      (risks.length ? '<div class="dg-risk-title">另：涨停但主力净流出（' + risks.length +
-        ' 只，不建议追）</div><table class="dg-table"><tbody>' +
-        risks.map(rowHtml).join('') + '</tbody></table>' : '');
+    /* 风险票全都要让用户看见（漏掉一只就是漏掉一次亏钱的机会提示），
+       但一次摊开二三十行会把优选组挤没了，所以默认折叠前 8 只。 */
+    var RISK_HEAD = 8;
+    var risksShown = S.showAllRisk ? risks : risks.slice(0, RISK_HEAD);
+    var html = head + picks.map(rowHtml).join('') + '</tbody></table>';
+    if (risks.length) {
+      html += '<div class="dg-risk-title">另：涨停但主力净流出或炸板严重（' +
+        risks.length + ' 只，不建议追）</div><table class="dg-table"><tbody>' +
+        risksShown.map(rowHtml).join('') + '</tbody></table>';
+      if (risks.length > RISK_HEAD) {
+        html += '<div class="dg-risk-more"><button class="dg-btn mini" id="dg-risk-toggle">' +
+          (S.showAllRisk ? '收起' : '展开全部 ' + risks.length + ' 只') + '</button></div>';
+      }
+    }
+    box.innerHTML = html;
+
+    var tg = $('dg-risk-toggle');
+    if (tg) tg.addEventListener('click', function () {
+      S.showAllRisk = !S.showAllRisk; paintPicks();
+    });
 
     box.querySelectorAll('[data-code]').forEach(function (b) {
       b.addEventListener('click', function () {
@@ -235,7 +325,7 @@
     state: S,
     reset: function () {
       S.loaded = false; S.loading = false;
-      S.series = []; S.picks = []; S.meta = null; S.error = null;
+      S.series = []; S.picks = []; S.meta = null; S.error = null; S.showAllRisk = false;
       if (el('dg-trend')) paint();
     },
     reload: function () { S.loaded = false; load(); }

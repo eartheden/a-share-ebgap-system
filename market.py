@@ -3,6 +3,7 @@
 从 server.py 拆出（Phase 3），保持函数签名与行为完全不变。
 全局缓存（_dns_cache/_http_cache/_tencent_cache 等）在本模块内共享单例。
 """
+import concurrent.futures
 import http.client
 import json
 import os
@@ -528,21 +529,240 @@ def _compute_limitup_snapshot(now):
 
 
 # ============================================================
-# 龙头战法 · 情绪数据落库与选股（纯自有数据，不用外部数据源）
+# 东财涨停 / 炸板 / 跌停池（连板数 · 封单额 · 炸板率的唯一可靠来源）
 # ------------------------------------------------------------
-# 数据来自上面的涨停快照；每天收盘后抓一次存进 zt_daily / zt_picks。
-# 连板数没有现成字段，用「该股连续出现在涨停名单的天数」推断——
-# 这是自有数据能做到的最接近版本，宁可保守也不编造。
+# 自建推断（"连续出现在涨停名单的天数"）只能猜连板，样本不足就只能显示未知。
+# 东财这三个池子直接给 lbc（连板数）、fund（封单额）、zbc（炸板次数）——
+# 抓得到就用它，抓不到才退回推断，绝不拿"未知"当结论。
+# ============================================================
+ZT_POOL_HOST = 'push2ex.eastmoney.com'
+ZT_POOL_UT = '7eea3edcaed734bea9cbfc24409ed989'
+# kind -> (接口名, 排序参数)
+ZT_POOL_KINDS = {
+    'zt': ('getTopicZTPool', 'fbt%3Aasc'),   # 涨停池
+    'zb': ('getTopicZBPool', 'fbt%3Aasc'),   # 炸板池
+    'dt': ('getTopicDTPool', 'fund%3Aasc'),  # 跌停池
+}
+_ZT_POOL_LIVE_TTL = 30      # 当日缓存 30 秒，盘中要能刷新
+_ZT_POOL_HIST_TTL = 3600    # 历史日期不会变，缓存 1 小时
+_zt_pool_cache = {}         # (kind, 'YYYYMMDD') -> (at_ts, payload)
+_zt_pool_lock = threading.Lock()
+
+
+def _fbt_str(v):
+    """东财首封时间 92500 → '09:25'。"""
+    try:
+        return str(int(v)).zfill(6)[:2] + ':' + str(int(v)).zfill(6)[2:4]
+    except Exception:
+        return ''
+
+
+def _pool_row(p):
+    """规范化一条池子记录。东财价格单位是分，金额单位是元。"""
+    zttj = p.get('zttj') or {}
+    try:
+        days = int(zttj.get('days')) if zttj.get('days') else None
+        ct = int(zttj.get('ct')) if zttj.get('ct') else None
+    except Exception:
+        days = ct = None
+    return {
+        'code': str(p.get('c') or ''), 'name': p.get('n') or '',
+        'price': round((p.get('p') or 0) / 100.0, 2),
+        'pct': round(p.get('zdp') or 0, 2),
+        'board': int(p.get('lbc') or 1),                  # 连板数（真实字段）
+        'fund': round((p.get('fund') or 0) / 1e8, 2),     # 封单额（亿）
+        'amount': round((p.get('amount') or 0) / 1e8, 2), # 成交额（亿）
+        'fcap': round((p.get('ltsz') or 0) / 1e8, 2),     # 流通市值（亿）
+        'turnover': round(p.get('hs') or 0, 2),           # 换手率 %
+        'zbc': int(p.get('zbc') or 0),                    # 炸板次数
+        'fbt': _fbt_str(p.get('fbt')),                    # 首次封板时间
+        'ind': p.get('hybk') or '其他',                    # 行业板块
+        'zt_days': days, 'zt_ct': ct,                     # 涨停统计（N 天 M 板）
+    }
+
+
+def em_pool(kind='zt', day=None, force=False):
+    """抓东财涨停/炸板/跌停池。day='YYYYMMDD'，默认今天。
+
+    返回 {'ok','date','total','list','map','max_board','ladder','error'}。
+    ok=False 表示接口不可用（网络/反爬），调用方必须退到推断或明确提示，
+    绝不能当成"今天没有涨停"——空池和抓不到是两件事。
+    """
+    kind = kind if kind in ZT_POOL_KINDS else 'zt'
+    today = time.strftime('%Y%m%d')
+    day = day or today
+    is_today = (day == today)
+    ttl = _ZT_POOL_LIVE_TTL if is_today else _ZT_POOL_HIST_TTL
+    now = time.time()
+
+    with _zt_pool_lock:
+        hit = _zt_pool_cache.get((kind, day))
+        if hit and not force and now - hit[0] < ttl:
+            return hit[1]
+
+    path, sort = ZT_POOL_KINDS[kind]
+    url = ('https://%s/%s?ut=%s&dpt=wz.ztzt&Pageindex=0&pagesize=300'
+           '&sort=%s&date=%s' % (ZT_POOL_HOST, path, ZT_POOL_UT, sort, day))
+    rows, err = None, ''
+    for _try in range(2):
+        try:
+            req = urllib.request.Request(url, headers={
+                'User-Agent': ('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) '
+                               'AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Safari/537.36'),
+                'Referer': 'https://quote.eastmoney.com/',
+                'Accept': '*/*',
+            })
+            raw = urllib.request.urlopen(req, timeout=8).read().decode('utf-8', 'ignore')
+            j = json.loads(raw)
+            if j.get('rc') not in (0, None):
+                err = 'rc=%s' % j.get('rc')
+                time.sleep(0.15)
+                continue
+            rows = ((j.get('data') or {}).get('pool')) or []
+            err = ''
+            break
+        except Exception as e:
+            err = '%s: %s' % (type(e).__name__, e)
+            rows = None
+            time.sleep(0.15)
+
+    if rows is None:
+        return {'ok': False, 'date': day, 'total': 0, 'list': [], 'map': {},
+                'max_board': 0, 'ladder': [], 'error': err or 'pool unreachable'}
+
+    items = [_pool_row(p) for p in rows if p.get('c')]
+    ladder = {}
+    for it in items:
+        ladder[it['board']] = ladder.get(it['board'], 0) + 1
+    payload = {
+        'ok': True, 'date': day, 'total': len(items), 'list': items,
+        'map': {it['code']: it for it in items},
+        'max_board': max([it['board'] for it in items] or [0]),
+        'ladder': [{'board': k, 'n': ladder[k]} for k in sorted(ladder, reverse=True)],
+        'error': '',
+    }
+    with _zt_pool_lock:
+        _zt_pool_cache[(kind, day)] = (time.time(), payload)
+    return payload
+
+
+def zt_broken_rate(lu_total, zb_total):
+    """炸板率 = 炸板数 / (涨停数 + 炸板数)。短线情绪最灵敏的指标之一：
+    封住的封住了，炸的炸开了，比值越高说明追高越危险。"""
+    try:
+        lu_total = int(lu_total or 0)
+        zb_total = int(zb_total or 0)
+    except Exception:
+        return None
+    if lu_total + zb_total <= 0:
+        return None
+    return round(zb_total * 100.0 / (lu_total + zb_total), 1)
+
+
+def _recent_trade_days(n=15):
+    """最近 n 个自然日（含今天）的 YYYYMMDD 列表，倒序。周末直接跳过。"""
+    from datetime import date as _d, timedelta as _td
+    out, cur = [], _d.today()
+    while len(out) < n and len(out) < 40:
+        if cur.weekday() < 5:
+            out.append(cur.strftime('%Y%m%d'))
+        cur = cur - _td(days=1)
+    return out
+
+
+def zt_pool_backfill(days=15, force=False):
+    """把最近若干交易日的涨停/炸板/跌停池补进 zt_daily，让情绪趋势立刻有历史。
+
+    接口支持按日期回溯，所以历史不必靠"每天点一次"慢慢攒。
+    已存在的日期默认跳过（force=True 才重写），可重复调用。
+    返回 {'ok','added','days'}。
+    """
+    want = _recent_trade_days(days)
+    if not want:
+        return {'ok': False, 'added': 0, 'days': [], 'error': 'no trade day'}
+    with db_conn() as c:
+        have = {r[0] for r in c.execute(
+            'SELECT date FROM zt_daily WHERE date >= ?', (want[-1][:4] + '-01-01',)).fetchall()}
+    todo = [d for d in want if force or ('%s-%s-%s' % (d[:4], d[4:6], d[6:])) not in have]
+    if not todo:
+        return {'ok': True, 'added': 0, 'days': [], 'error': ''}
+
+    def _one(day):
+        zt = em_pool('zt', day)
+        if not zt.get('ok'):
+            return None
+        return day, zt, em_pool('zb', day), em_pool('dt', day)
+
+    results = []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as ex:
+        for r in ex.map(_one, todo):
+            if r:
+                results.append(r)
+
+    added = 0
+    with db_conn() as c:
+        for day, zt, zb, dt in results:
+            ds = '%s-%s-%s' % (day[:4], day[4:6], day[6:])
+            lu_n = zt.get('total') or 0
+            zb_n = (zb.get('total') or 0) if zb.get('ok') else 0
+            ld_n = (dt.get('total') or 0) if dt.get('ok') else 0
+            if lu_n <= 0 and ld_n <= 0:
+                continue                      # 非交易日（节假日）返回空池，跳过
+            br = zt_broken_rate(lu_n, zb_n)
+            # 历史回补拿不到全市场涨跌比，用 None 表示未知，不塞 0 冒充
+            emotion = dragon_emotion_label(lu_n, ld_n, zt.get('max_board') or 0, None, br)
+            c.execute('''INSERT OR REPLACE INTO zt_daily
+                (date, limit_up, limit_down, up_ratio, amount, max_board,
+                 board_ladder, sector_top, emotion, lu_codes, broken, broken_rate)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?)''', (
+                ds, lu_n, ld_n, None, 0, zt.get('max_board') or 0,
+                json.dumps(zt.get('ladder') or [], ensure_ascii=False), '[]',
+                emotion,
+                json.dumps([x['code'] for x in (zt.get('list') or [])], ensure_ascii=False),
+                zb_n, br))
+            added += 1
+        c.commit()
+    return {'ok': True, 'added': added, 'days': [r[0] for r in results], 'error': ''}
+
+
+# ============================================================
+# 龙头战法 · 情绪数据落库与选股
+# ------------------------------------------------------------
+# 涨停名单、连板数、封单额、炸板次数全部取自东财池子（真实字段）；
+# 资金净流入、流通市值等补充字段取自腾讯全市场扫描。
+# 连板数不靠推断——推断只在东财池不可用时兜底，并在前端明确标注。
 # ============================================================
 
-def dragon_emotion_label(lu, ld, max_board, up_ratio):
+def dragon_emotion_label(lu, ld, max_board, up_ratio=None, broken_rate=None):
     """把当日情绪映射成五阶段之一：冰点/启动/发酵/高潮/退潮。
-    先识别退潮（大面积跌停或普跌），避免弱市高潮/普跌日被提前判成发酵或冰点。"""
-    if ld >= 20 or (ld >= 12 and up_ratio < 35):
+
+    判定顺序有讲究：先认退潮（大面积跌停 / 炸板率失控 / 普跌），
+    再认高潮，最后才是冰点与发酵——弱市里涨停家数会被短暂拉高，
+    提前判成"发酵"会让人在最危险的时候加仓。
+    up_ratio / broken_rate 允许为 None（历史回补拿不到全市场涨跌比）。
+    """
+    try:
+        lu = int(lu or 0)
+        ld = int(ld or 0)
+        max_board = int(max_board or 0)
+    except Exception:
+        lu, ld, max_board = 0, 0, 0
+    ur = 50 if up_ratio is None else up_ratio
+    try:
+        br = None if broken_rate is None else float(broken_rate)
+    except Exception:
+        br = None
+
+    # 退潮：跌停明显、普跌，或炸板率失控（追高就套）
+    if ld >= 20 or (ld >= 12 and ur < 35):
+        return '退潮'
+    # 炸板率单独判退潮要很谨慎：40–60% 常常只是"高位分歧"，
+    # 真正致命的是七成以上冲高回落，那时候接力盘已经不敢进场了。
+    if br is not None and br >= 70 and lu >= 20:
         return '退潮'
     if lu >= 80 or max_board >= 6:
         return '高潮'
-    if lu < 15 or max_board <= 2:
+    if lu < 15 or (max_board and max_board <= 2 and lu < 30):
         return '冰点'
     if lu < 30 and max_board <= 3:
         return '启动'
@@ -550,18 +770,42 @@ def dragon_emotion_label(lu, ld, max_board, up_ratio):
 
 
 def dragon_score(item, board_num, sector_lu):
-    """首板/连板候选打分（0-100）。因子全是快照里真实存在的字段：
-    资金净流入、换手率、流通盘（小盘更容易连板）、板块联动。
-    封单额拿不到，所以用资金流替代；不做编造。"""
+    """首板/连板候选打分（0-100）。因子按涨停战法的实际判断顺序排：
+
+    封单额 / 封成比（封得死不死）> 连板高度（市场认可度）> 换手（分歧大小）
+    > 流通盘（拉得动吗）> 板块联动（有没有人跟）> 主力资金（是不是真买）。
+
+    封单额与封成比现在来自东财涨停池的真实字段 fund，不再用资金流替代；
+    只有池子抓不到（fund 为 None）时才跳过这两项，不拿假数据充数。
+    """
     s = 40.0
-    inflow = item.get('inflow') or 0          # 亿元
+    fund = item.get('fund')                   # 封单额（亿）；None = 该数据源没给
+    amount = item.get('amount') or 0          # 成交额（亿）
+    inflow = item.get('inflow')               # 主力净流入（亿）；None = 未知
     turnover = item.get('turnover') or 0      # %
     fcap = item.get('fcap') or 0              # 亿元
-    if inflow >= 2: s += 20
-    elif inflow >= 1: s += 14
-    elif inflow >= 0.5: s += 9
-    elif inflow > 0: s += 4
-    else: s -= 8                              # 净流出还涨停，封板质量差
+    zbc = item.get('zbc') or 0                # 炸板次数
+
+    if fund is not None:
+        if fund >= 3: s += 18
+        elif fund >= 1.5: s += 14
+        elif fund >= 0.8: s += 10
+        elif fund >= 0.3: s += 6
+        elif fund > 0: s += 2
+        else: s -= 6
+        # 封成比 = 封单 / 成交额：>1 说明想买的比卖的多，封得极死
+        if amount > 0:
+            ratio = fund / amount
+            if ratio >= 1: s += 12
+            elif ratio >= 0.5: s += 9
+            elif ratio >= 0.25: s += 5
+            elif ratio > 0: s += 2
+    if inflow is not None:
+        if inflow >= 2: s += 14
+        elif inflow >= 1: s += 9
+        elif inflow >= 0.5: s += 5
+        elif inflow > 0: s += 2
+        else: s -= 8                          # 净流出还涨停，封板质量差
     if 3 <= turnover <= 20: s += 12
     elif turnover > 30: s -= 6                # 换手过高，分歧大
     elif turnover < 1: s += 4
@@ -570,27 +814,50 @@ def dragon_score(item, board_num, sector_lu):
     elif fcap > 500: s -= 6                   # 大盘股连板难
     s += min(10, board_num * 3)               # 连板高度加分
     s += min(8, sector_lu * 2)                # 板块联动加分
+    s -= min(12, zbc * 4)                     # 炸过板，封板不牢
     return round(max(0, min(100, s)), 1)
 
 
 def dragon_snapshot(user_id):
     """抓一次实时快照 → 算分数 → 落库 → 返回本次结果。
-    供前端「生成今日清单」按钮调用；服务端不主动定时，避免非交易时段空跑。"""
+
+    涨停名单、连板数（lbc）、封单额（fund）、炸板次数（zbc）取自东财涨停池，
+    不再用「连续出现在涨停名单的天数」去猜；资金流/流通市值取自腾讯全市场扫描。
+    东财池不可用时才退回推断，并标 board_source='inferred'，前端据此标注口径。
+    """
     payload = limitup_snapshot_payload()
     if not payload.get('ok'):
         return {'ok': False, 'error': '行情快照获取失败'}
+
     today = time.strftime('%Y-%m-%d', time.localtime())
+    today_ymd = time.strftime('%Y%m%d', time.localtime())
     lu = payload.get('list') or []
     sectors = payload.get('sectors') or []
-
-    # 板块涨停数映射
+    tx_map = {x.get('code'): x for x in lu if x.get('code')}
     sec_map = {}
     for d in sectors:
         sec_map[d.get('name')] = d.get('lu') or 0
 
-    # 连板数推断：按「实际记录的交易日快照」序列往前接续（兼容周末与法定长假），
-    # 优先读取 zt_daily.lu_codes（全量涨停代码），老记录没有 lu_codes 时回退到当前用户的 zt_picks。
-    # 必须排除今天——今天正在生成，避免重复点击把连板数算高。
+    # 历史不足时先补齐：东财池接口支持按日期回溯，一次并发拉 15 个交易日，
+    # 情绪趋势才不是"一根柱子"。已有日期会跳过，重复点不会重复拉。
+    backfill = {'ok': True, 'added': 0}
+    try:
+        with db_conn() as c:
+            n_hist = c.execute('SELECT COUNT(*) FROM zt_daily').fetchone()[0]
+        if n_hist < 8:
+            backfill = zt_pool_backfill(15)
+    except Exception as e:
+        backfill = {'ok': False, 'added': 0, 'error': str(e)}
+
+    # 东财三池：涨停（连板/封单）、炸板（炸板率）、跌停
+    pool = em_pool('zt', today_ymd)
+    zb = em_pool('zb', today_ymd)
+    dt = em_pool('dt', today_ymd)
+    pool_ok = bool(pool.get('ok') and pool.get('list'))
+    zb_n = (zb.get('total') or 0) if zb.get('ok') else None
+    dt_n = (dt.get('total') or 0) if dt.get('ok') else None
+
+    # ---- 连板推断：只作为东财池不可用时的兜底，不再承担主路径 ----
     from datetime import date as _date
     with db_conn() as c:
         daily_rows = c.execute('''
@@ -604,7 +871,6 @@ def dragon_snapshot(user_id):
         ''', (user_id, today)).fetchall():
             user_pick_dates.setdefault(r['code'], set()).add(r['date'])
 
-    # 把历史快照日整理成 (date_str, lu_code_set_or_None) 倒序序列
     snap_days = []
     for r in daily_rows:
         codes = None
@@ -623,11 +889,10 @@ def dragon_snapshot(user_id):
             return 999
 
     def board_of(code):
-        """返回 (连板数, 是否可信)。历史不足或上一条快照距离太远（>10 天）时返回 (1, False)，
-        UI 显示「未知」而不是「首板」。"""
+        """兜底推断返回 (连板数, 是否真实)。样本不足返回 (1, False)，
+        前端显示「1 板?」并标注"按历史推断"，不写「未知」。"""
         if not history_days:
             return 1, False
-        # 最近的快照日距今天超过 10 天（长期未抓快照）→ 无法判断是否连板
         if _gap_days(today, snap_days[0][0]) > 10:
             return 1, False
         n = 1
@@ -642,85 +907,134 @@ def dragon_snapshot(user_id):
             prev_d = d_str
         return min(n, 12), True
 
+    if pool_ok:
+        rows = pool['list']
+        board_source = 'eastmoney'
+    else:
+        rows = [{'code': x.get('code'), 'name': x.get('name'), 'ind': x.get('ind'),
+                 'price': x.get('price'), 'pct': x.get('pct'),
+                 'turnover': x.get('turnover'), 'fcap': x.get('fcap'),
+                 'amount': x.get('amount'), 'fund': None, 'zbc': 0,
+                 'fbt': '', 'board': None}
+                for x in lu if x.get('code')]
+        board_source = 'inferred'
+
     picks = []
-    for item in lu:
-        code = item.get('code')
+    for r in rows:
+        code = r.get('code')
         if not code:
             continue
-        bn, board_known = board_of(code)
-        sc = dragon_score(item, bn, sec_map.get(item.get('ind'), 0))
+        tx = tx_map.get(code) or {}
+        real_board = r.get('board')
+        if real_board:
+            bn, board_known = int(real_board), True
+        else:
+            bn, board_known = board_of(code)
+        ind = r.get('ind') or tx.get('ind') or '其他'
+        item = {
+            'fund': r.get('fund'),
+            'amount': r.get('amount') if r.get('amount') is not None else tx.get('amount'),
+            'inflow': tx.get('inflow'),
+            'turnover': r.get('turnover') or tx.get('turnover'),
+            'fcap': r.get('fcap') or tx.get('fcap'),
+            'zbc': r.get('zbc') or 0,
+        }
+        sc = dragon_score(item, bn, sec_map.get(ind, 0))
+        fund = item['fund']
+        amt = item['amount'] or 0
+        ratio = round(fund / amt, 2) if (fund is not None and amt > 0) else None
+        inflow = item['inflow']
+        zbc = item['zbc']
+
         reasons = []
-        if (item.get('inflow') or 0) >= 1: reasons.append('资金净流入靠前')
-        if 3 <= (item.get('turnover') or 0) <= 20: reasons.append('换手健康')
-        if 20 <= (item.get('fcap') or 0) <= 200: reasons.append('中小盘易连板')
+        if fund is not None and fund >= 1: reasons.append('封单 %.2f 亿' % fund)
+        if ratio is not None and ratio >= 0.5: reasons.append('封成比 %.1f·封得死' % ratio)
         if board_known and bn > 1: reasons.append('%d 连板' % bn)
-        if sec_map.get(item.get('ind'), 0) >= 3: reasons.append('板块联动')
-        # 主力净流出却涨停 → 明确标风险，不让用户以为是漏数据
-        if (item.get('inflow') or 0) <= 0: reasons.append('主力净流出·封板质量差')
+        if 3 <= (item['turnover'] or 0) <= 20: reasons.append('换手健康')
+        if 20 <= (item['fcap'] or 0) <= 200: reasons.append('中小盘易连板')
+        if sec_map.get(ind, 0) >= 3: reasons.append('板块联动')
+        if zbc >= 2: reasons.append('炸板 %d 次·封板不牢' % zbc)
+        if inflow is not None and inflow <= 0: reasons.append('主力净流出·封板质量差')
+
+        # 风险分组：主力净流出，或炸板 ≥4 次（反复开板说明封不住，
+        # 炸 1–2 次只是正常换手，只扣分不降级）。
+        risk = (inflow is not None and inflow <= 0) or zbc >= 4
+        if not reasons: reasons.append('首板' if bn <= 1 else '连板')
         picks.append({
-            'code': code, 'name': item.get('name'), 'ind': item.get('ind'),
-            'price': item.get('price'), 'pct': item.get('pct'),
-            'turnover': item.get('turnover'), 'fcap': item.get('fcap'),
-            'amount': item.get('amount'), 'inflow': item.get('inflow'),
+            'code': code, 'name': r.get('name') or tx.get('name'), 'ind': ind,
+            'price': r.get('price') or tx.get('price'),
+            'pct': r.get('pct') if r.get('pct') is not None else tx.get('pct'),
+            'turnover': item['turnover'], 'fcap': item['fcap'],
+            'amount': item['amount'], 'inflow': inflow,
+            'fund': fund, 'fund_ratio': ratio, 'zbc': zbc,
+            'fbt': r.get('fbt') or '',
             'score': sc, 'board_num': bn, 'board_known': board_known,
-            'flag': 'risk' if (item.get('inflow') or 0) <= 0 else 'pick',
-            'reason': '、'.join(reasons[:4]) or ('首板' if board_known else '连板待确认'),
+            'flag': 'risk' if risk else 'pick',
+            'reason': '、'.join(reasons[:4]),
         })
-    picks.sort(key=lambda x: -x['score'])
-    # 优选取评分前 10；净流出的风险票另外全留（即使分低也要让用户看见）。
+    picks.sort(key=lambda x: (-x['score'], -x['board_num']))
     normal = [p for p in picks if p['flag'] == 'pick'][:10]
     risk = [p for p in picks if p['flag'] == 'risk']
     picks = normal + risk
 
-    max_board = max([p['board_num'] for p in picks] or [1])
-    board_ok = any(p.get('board_known') for p in picks)
-    # 连板不可信时，不能拿恒为 1 的 max_board 去判情绪，否则永远判成「冰点」。
-    # 这种时候只用涨停家数 / 跌停家数 / 涨跌比来判，宁可粗略也不误导。
-    if board_ok:
-        emotion = dragon_emotion_label(
-            payload.get('limitUp') or 0, payload.get('limitDown') or 0,
-            max_board, payload.get('upRatio') or 0)
+    if pool_ok:
+        max_board = max(pool.get('max_board') or 1,
+                        max([p['board_num'] for p in picks] or [1]))
     else:
-        lu_n = payload.get('limitUp') or 0
-        ld_n = payload.get('limitDown') or 0
+        max_board = max([p['board_num'] for p in picks] or [1])
+
+    # 涨停/跌停家数用东财池（口径权威，不含"ST 涨 5% 被当涨停"的误判），
+    # 拿不到才退回腾讯全市场扫描；涨跌比仍用腾讯（全市场分布，不受涨跌停口径影响）。
+    lu_n = (pool.get('total') or 0) if pool_ok else (payload.get('limitUp') or 0)
+    ld_n = dt_n if (pool_ok and dt_n is not None) else (payload.get('limitDown') or 0)
+    br = zt_broken_rate(lu_n, zb_n) if zb_n is not None else None
+
+    if pool_ok:
+        emotion = dragon_emotion_label(lu_n, ld_n, max_board, payload.get('upRatio'), br)
+    else:
         up_r = payload.get('upRatio') or 0
         if ld_n >= 20 or (ld_n >= 12 and up_r < 35):
             emotion = '退潮'
         else:
             emotion = '冰点' if lu_n < 20 else ('启动' if lu_n < 40 else ('发酵' if lu_n < 70 else '高潮'))
 
-    lu_codes_json = json.dumps([item.get('code') for item in lu if item.get('code')], ensure_ascii=False)
+    pool_codes = [p['code'] for p in picks if p.get('code')]
+    all_codes = pool_codes if pool_ok else [x.get('code') for x in lu if x.get('code')]
     with db_conn() as c:
         c.execute('''INSERT OR REPLACE INTO zt_daily
             (date, limit_up, limit_down, up_ratio, amount, max_board,
-             board_ladder, sector_top, emotion, lu_codes)
-            VALUES (?,?,?,?,?,?,?,?,?,?)''', (
-            today, payload.get('limitUp') or 0, payload.get('limitDown') or 0,
+             board_ladder, sector_top, emotion, lu_codes, broken, broken_rate)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?)''', (
+            today, lu_n, ld_n,
             payload.get('upRatio') or 0, payload.get('amount') or 0,
             max_board,
-            json.dumps([{'code': p['code'], 'name': p['name'],
-                         'board': p['board_num']}
-                        for p in picks if p['board_num'] > 1], ensure_ascii=False),
+            json.dumps(pool.get('ladder') if pool_ok else [], ensure_ascii=False),
             json.dumps(sectors[:5], ensure_ascii=False),
-            emotion, lu_codes_json))
+            emotion, json.dumps(all_codes, ensure_ascii=False),
+            zb_n or 0, br))
         c.execute('DELETE FROM zt_picks WHERE date=? AND user_id=?', (today, user_id))
         for p in picks:
             c.execute('''INSERT INTO zt_picks
                 (date, user_id, code, name, ind, price, pct, turnover, fcap,
-                 amount, inflow, score, board_num, board_known, flag, reason)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''', (
+                 amount, inflow, score, board_num, board_known, flag, reason,
+                 fund, zbc, fbt)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''', (
                 today, user_id, p['code'], p['name'], p['ind'], p['price'],
                 p['pct'], p['turnover'], p['fcap'], p['amount'], p['inflow'],
                 p['score'], p['board_num'], 1 if p.get('board_known') else 0,
-                p.get('flag','pick'), p['reason']))
+                p.get('flag', 'pick'), p['reason'],
+                p.get('fund'), p.get('zbc') or 0, p.get('fbt') or ''))
         c.commit()
 
     return {'ok': True, 'date': today, 'emotion': emotion,
-            'limit_up': payload.get('limitUp') or 0,
-            'limit_down': payload.get('limitDown') or 0,
+            'limit_up': lu_n, 'limit_down': ld_n,
             'up_ratio': payload.get('upRatio') or 0,
             'amount': payload.get('amount') or 0,
-            'max_board': max_board, 'picks': picks}
+            'max_board': max_board, 'picks': picks,
+            'broken': zb_n, 'broken_rate': br,
+            'ladder': pool.get('ladder') or [],
+            'board_source': board_source,
+            'backfill': backfill}
 
 
 def dragon_list(user_id, date=None, days=1):
@@ -737,10 +1051,10 @@ def dragon_list(user_id, date=None, days=1):
 
 
 def dragon_emotion_series(days=30):
-    """情绪序列：给看板画趋势用。"""
+    """情绪序列：给看板画趋势用。带上炸板率，趋势才有"封板质量"这一维。"""
     with db_conn() as c:
         rows = c.execute('''SELECT date, limit_up, limit_down, up_ratio, amount,
-            max_board, emotion, board_ladder FROM zt_daily
+            max_board, emotion, board_ladder, broken, broken_rate FROM zt_daily
             ORDER BY date DESC LIMIT ?''', (days,)).fetchall()
     return [{k: r[k] for k in r.keys()} for r in rows]
 
