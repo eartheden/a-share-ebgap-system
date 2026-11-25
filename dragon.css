@@ -158,4 +158,6 @@
 }
 @media (max-width: 760px) {
   .dg-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  /* 5 张卡在两列里会剩一张孤零零占左半边，让它横跨整行收尾 */
+  .dg-kpi:last-child:nth-child(odd) { grid-column: span 2; }
 }

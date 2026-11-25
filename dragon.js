@@ -204,7 +204,8 @@
     }
     if (meta) meta.textContent = S.picks.length + ' 只 · 按分数排序' +
       (S.meta && S.meta.board_source === 'inferred' ? ' · 连板为推断值' : '') +
-      (S.meta && S.meta.backfill && S.meta.backfill.added ? ' · 已补齐 ' + S.meta.backfill.added + ' 天历史' : '');
+      (S.meta && S.meta.backfill && S.meta.backfill.added ? ' · 已补齐 ' + S.meta.backfill.added + ' 天历史' : '') +
+      (window.innerWidth < 900 ? ' · 表格可左右滑' : '');
 
     /* 连板列：东财涨停池的 lbc 字段，真实值。
        只有池子整体抓不到时才退到推断，那时给值加"?"并说明口径——
