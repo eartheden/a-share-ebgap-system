@@ -110,18 +110,39 @@ class TestZtPool(unittest.TestCase):
         self.assertEqual(zt_broken_rate(51, 30), 37.0)
         self.assertIsNone(zt_broken_rate(0, 0))
 
-    def test_pool_row_unit(self):
-        """价格单位是分、金额单位是元，必须换算成元/亿元"""
-        r = _pool_row({'c': '600814', 'n': '杭州解百', 'p': 835, 'zdp': 10.01, 'lbc': 3,
-                       'fund': 246000000, 'amount': 332000000, 'ltsz': 5000000000,
-                       'hs': 5.4, 'zbc': 0, 'fbt': 92500, 'hybk': '一般零售',
-                       'zttj': {'days': 5, 'ct': 3}})
-        self.assertEqual(r['price'], 8.35)
+    def test_pool_row_real_sample(self):
+        """必须用接口原样返回的数据测，不能用自己编的。
+
+        曾经编了「p=835 表示 8.35 元」去测，结果把东财的厘当成分录进去，
+        所有价格放大 10 倍：九阳股份 38.56 元在持仓里变成 385.60 元，
+        一天「亏」掉 89%。下面这条是 2026-11-25 涨停池的真实原始记录。
+        """
+        r = _pool_row({
+            'c': '002242', 'm': 0, 'n': '九阳股份', 'p': 38560,
+            'zdp': 10.014265060424805, 'amount': 4108991152,
+            'ltsz': 29373682500.0, 'tshare': 29421935828.48,
+            'hs': 14.17972469329834, 'lbc': 3, 'fbt': 94521, 'lbt': 144515,
+            'fund': 274275506, 'zbc': 7, 'hybk': '小家电',
+            'zttj': {'days': 7, 'ct': 5},
+        })
+        self.assertEqual(r['price'], 38.56)      # 厘 → 元；除 100 会得到 385.6
         self.assertEqual(r['board'], 3)
-        self.assertEqual(r['fund'], 2.46)
-        self.assertEqual(r['fcap'], 50.0)
-        self.assertEqual(r['fbt'], '09:25')
-        self.assertEqual(r['zt_ct'], 3)
+        self.assertEqual(r['fund'], 2.74)
+        self.assertEqual(r['amount'], 41.09)
+        self.assertEqual(r['fcap'], 293.74)
+        self.assertEqual(r['turnover'], 14.18)
+        self.assertEqual(r['zbc'], 7)
+        self.assertEqual(r['fbt'], '09:45')
+        self.assertEqual(r['zt_days'], 7)
+        self.assertEqual(r['zt_ct'], 5)
+
+    def test_pool_row_unit(self):
+        """同一只票两个交易日的价格差必须等于涨幅，能自证缩放系数没写错"""
+        d1 = _pool_row({'c': '603960', 'n': '克来机电', 'p': 18600, 'zdp': 9.99, 'lbc': 4})
+        d2 = _pool_row({'c': '603960', 'n': '克来机电', 'p': 20460, 'zdp': 10.0, 'lbc': 1})
+        self.assertEqual(d1['price'], 18.60)
+        self.assertEqual(d2['price'], 20.46)
+        self.assertAlmostEqual(d2['price'] / d1['price'] - 1, 0.10, places=2)
 
     def test_fund_drives_score(self):
         """封得死的必须比虚板分高：封单 3 亿/成交 1 亿 vs 封单 0.1 亿/成交 10 亿"""

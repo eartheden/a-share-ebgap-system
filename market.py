@@ -558,7 +558,13 @@ def _fbt_str(v):
 
 
 def _pool_row(p):
-    """规范化一条池子记录。东财价格单位是分，金额单位是元。"""
+    """规范化一条池子记录。
+
+    单位陷阱（踩过一次）：东财这个接口的价格字段 p 是**厘**，不是分。
+    九阳股份 38.56 元返回 38560，克来机电 18.60 元返回 18600，
+    除以 100 会让所有价格放大 10 倍——看不见还好，一买入就是十倍成本。
+    金额类字段（fund/amount/ltsz）是元，换手 hs 是百分数，都不用动。
+    """
     zttj = p.get('zttj') or {}
     try:
         days = int(zttj.get('days')) if zttj.get('days') else None
@@ -567,7 +573,7 @@ def _pool_row(p):
         days = ct = None
     return {
         'code': str(p.get('c') or ''), 'name': p.get('n') or '',
-        'price': round((p.get('p') or 0) / 100.0, 2),
+        'price': round((p.get('p') or 0) / 1000.0, 2),     # 厘 → 元
         'pct': round(p.get('zdp') or 0, 2),
         'board': int(p.get('lbc') or 1),                  # 连板数（真实字段）
         'fund': round((p.get('fund') or 0) / 1e8, 2),     # 封单额（亿）
