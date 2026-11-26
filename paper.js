@@ -34,8 +34,7 @@
     q: '',
     sort: { k: 'ret', dir: -1 },
     drawerId: null,
-    chart: null,
-    chartCode: null,
+    kline: null,
     busy: false,
     mounted: false
   };
@@ -54,7 +53,7 @@
     S.loading = false;
     S.error = null;
     S.drawerId = null;
-    S.chartCode = null;
+    if (S.kline) { S.kline.dispose(); S.kline = null; }
     return true;
   }
 
@@ -941,9 +940,20 @@
   /* ---------------- 详情抽屉 ---------------- */
   function openDrawer(id) {
     var t = byId(id);
-    if (!t) return;
-    S.drawerId = id;
     var box = el('pp-drawer');
+    if (!t || !box) {
+      /* 报价自动同步会重排表格，极端情况下点到刚被替换掉的旧行。
+         以前这里直接 return，用户看到的就是「点了没反应 / 空白」。 */
+      if (box) {
+        box.className = 'pp-drawer on';
+        box.innerHTML = '<div class="pp-mask" data-act="close-drawer"></div>' +
+          '<div class="pp-drawer-panel"><div class="pp-dhead"><b>记录已更新</b>' +
+          '<button class="pp-panel-x" data-act="close-drawer" aria-label="关闭">×</button></div>' +
+          '<div class="pp-panel-body"><div class="pp-loading">这笔记录刚刚被同步或平仓，请重新点一次列表中的行。</div></div></div>';
+      }
+      return;
+    }
+    S.drawerId = id;
     box.className = 'pp-drawer on';
     box.innerHTML = '<div class="pp-mask" data-act="close-drawer"></div>' +
       '<div class="pp-drawer-panel" role="dialog" aria-modal="true">' +
@@ -960,9 +970,8 @@
   function closeDrawer() {
     var box = el('pp-drawer');
     if (box) { box.className = 'pp-drawer'; box.innerHTML = ''; }
-    if (S.chart) { try { S.chart.dispose(); } catch (e) { /* ignore */ } S.chart = null; }
+    if (S.kline) { S.kline.dispose(); S.kline = null; }
     S.drawerId = null;
-    S.chartCode = null;
     document.body.style.overflow = '';
   }
 
@@ -987,7 +996,20 @@
       '<span class="pp-quote-lab">本笔 ' + pct(ret) + ' / ' + money(pnl) + '</span>';
   }
 
+  /* 抽屉渲染异常也必须给用户可见反馈，不能留一块空白 */
   function renderDrawerBody(t) {
+    try {
+      renderDrawerBodyInner(t);
+    } catch (e) {
+      var host = el('pp-body');
+      if (host) {
+        host.innerHTML = '<div class="pp-loading">详情渲染失败：' + esc(e && e.message || e) +
+          '<br>关闭后重新点开即可，持仓数据未受影响。</div>';
+      }
+    }
+  }
+
+  function renderDrawerBodyInner(t) {
     var host = el('pp-body');
     if (!host) return;
     var open = t.status === 'open';
@@ -1061,168 +1083,25 @@
     }
   }
 
-  /* K 线：买入点、止损/目标线、建议买区 */
+  /* K 线：统一走共享模块，保留买入点、止损/目标线标注 */
   function drawKline(t) {
     var host = el('pp-kline');
-    if (!host || !window.echarts) return;
-    /* 同一只票并且画布还挂在当前节点上才复用；每次重建抽屉都会换 DOM，
-       复用旧实例会得到一张空白图 */
-    var reuse = S.chart && S.chartCode === t.code && S.chart.getDom() && S.chart.getDom().parentNode === host;
-    if (reuse) { S.chart.resize(); return; }
-    if (S.chart) { try { S.chart.dispose(); } catch (e) { /* ignore */ } S.chart = null; }
-    host.innerHTML = '<div class="pp-loading"><span class="pp-spin"></span>正在拉取历史行情…</div>';
-
-    fetchKline(t.code, 240).then(function (kl) {
-      if (!kl.length) throw new Error('历史行情为空');
-      /* 只画最近 120 根，但保证买入日落在窗口内 */
-      var end = kl.length;
-      var buyIdx = -1;
-      for (var i = 0; i < kl.length; i++) if (kl[i].d >= String(t.buyDate || '')) { buyIdx = i; break; }
-      var start = Math.max(0, Math.min(end - 120, buyIdx >= 0 ? buyIdx - 30 : end - 120));
-      var seg = kl.slice(start);
-      var dates = seg.map(function (x) { return x.d; });
-      var ohlc = seg.map(function (x) { return [x.o, x.c, x.l, x.h]; });
-      var vols = seg.map(function (x) { return x.v; });
-      var idx = buyIdx >= 0 ? buyIdx - start : -1;
-
-      /* 纵轴范围要把止损/目标价也包进来，否则 T2 之类画在图外看不见 */
-      var lo = Infinity, hi = -Infinity;
-      seg.forEach(function (x) {
-        if (x.l < lo) lo = x.l;
-        if (x.h > hi) hi = x.h;
-      });
-      [t.stop, t.t1, t.t2, t.buyPrice].forEach(function (v) {
-        v = num(v);
-        if (v > 0) { lo = Math.min(lo, v); hi = Math.max(hi, v); }
-      });
-      var pad = (hi - lo) * 0.06 || 1;
-
-      host.innerHTML = '';
-      S.chart = echarts.init(host, null, { renderer: 'canvas' });
-      S.chartCode = t.code;
-
-      /* 标签左右分开摆：止损在左，目标在右。
-         四条线常常只差几个价位，全堆在同一侧会互相压住看不清。 */
-      var marks = [];
-      if (num(t.stop) > 0) marks.push({ yAxis: num(t.stop), color: '#ff4d6d', lab: '止损 ' + fx(t.stop), pos: 'insideStartTop' });
-      if (num(t.t1) > 0) marks.push({ yAxis: num(t.t1), color: '#00e5a0', lab: 'T1 ' + fx(t.t1), pos: 'insideStartTop' });
-      /* 第二目标只在图上画线不写字：和 T1 常只差几个价位，两个标签会叠在一起 */
-      if (num(t.t2) > 0) marks.push({ yAxis: num(t.t2), color: '#5eead4', lab: null, pos: 'insideEndTop' });
-      /* 买入线不写字：图上的琥珀色 pin 已经标了「买入」，再写一遍只会压住止损标签 */
-      marks.push({ yAxis: num(t.buyPrice), color: '#f5b942', lab: null, pos: 'insideStartTop' });
-
-      S.chart.setOption({
-        animation: false,
-        backgroundColor: 'transparent',
-        grid: [
-          { left: 8, right: 58, top: 16, height: 214 },
-          { left: 8, right: 58, top: 246, height: 52 }
-        ],
-        axisPointer: { link: [{ xAxisIndex: 'all' }], lineStyle: { color: 'rgba(56,189,248,.4)' } },
-        tooltip: {
-          trigger: 'axis', backgroundColor: 'rgba(10,16,28,.94)', borderColor: '#1d2a41',
-          textStyle: { color: '#e8edf7', fontSize: 11 },
-          formatter: function (a) {
-            var k = a.find(function (x) { return x.seriesName === 'K线'; });
-            if (!k) return '';
-            var v = k.data;
-            return k.axisValue + '<br/>开 ' + fx(v[1]) + ' 收 ' + fx(v[2]) + '<br/>低 ' + fx(v[3]) + ' 高 ' + fx(v[4]);
-          }
-        },
-        xAxis: [
-          {
-            type: 'category', data: dates, boundaryGap: true,
-            axisLine: { lineStyle: { color: '#1d2a41' } },
-            axisLabel: { color: '#8493af', fontSize: 10 },
-            axisTick: { show: false }, splitLine: { show: false }
-          },
-          {
-            type: 'category', data: dates, gridIndex: 1, boundaryGap: true,
-            axisLine: { lineStyle: { color: '#1d2a41' } },
-            axisLabel: { show: false }, axisTick: { show: false }
-          }
-        ],
-        yAxis: [
-          {
-            position: 'right',
-            min: +(lo - pad).toFixed(2), max: +(hi + pad).toFixed(2),
-            splitLine: { lineStyle: { color: 'rgba(29,42,65,.6)' } },
-            axisLabel: { color: '#8493af', fontSize: 10 },
-            axisLine: { show: false }
-          },
-          { scale: true, gridIndex: 1, position: 'right', splitNumber: 2, axisLabel: { show: false }, splitLine: { show: false }, axisLine: { show: false } }
-        ],
-        series: [
-          {
-            name: 'K线', type: 'candlestick', data: ohlc,
-            itemStyle: {
-              color: '#ff4d6d', color0: '#00e5a0',
-              borderColor: '#ff4d6d', borderColor0: '#00e5a0'
-            },
-            markLine: {
-              symbol: ['none', 'none'], silent: true,
-              data: marks.map(function (m) {
-                return {
-                  yAxis: m.yAxis,
-                  lineStyle: { color: m.color, type: 'dashed', width: 1, opacity: .9 },
-                  label: {
-                    show: !!m.lab,
-                    formatter: m.lab || '',
-                    position: m.pos,
-                    color: m.color,
-                    fontSize: 10,
-                    distance: 4,
-                    padding: [2, 5],
-                    borderRadius: 3,
-                    backgroundColor: 'rgba(7,11,20,.78)'
-                  }
-                };
-              })
-            },
-            markPoint: idx >= 0 ? {
-              symbol: 'pin', symbolSize: 44, symbolOffset: [0, -4],
-              itemStyle: { color: '#f5b942' },
-              label: { formatter: '买入', color: '#2a1c02', fontSize: 10, fontWeight: 'bold' },
-              data: [{ coord: [idx, num(t.buyPrice)], value: '买入' }]
-            } : undefined,
-            markArea: (num(t.suggestLow) > 0 && num(t.suggestHigh) > 0) ? {
-              silent: true,
-              itemStyle: { color: 'rgba(56,189,248,.06)' },
-              label: { show: true, position: 'insideTopLeft', formatter: '建议买区', color: 'rgba(125,211,252,.65)', fontSize: 10 },
-              data: [[{ yAxis: num(t.suggestLow) }, { yAxis: num(t.suggestHigh) }]]
-            } : undefined
-          },
-          {
-            name: '成交量', type: 'bar', xAxisIndex: 1, yAxisIndex: 1, data: vols,
-            itemStyle: {
-              color: function (p) {
-                var v = ohlc[p.dataIndex];
-                return v && v[1] >= v[0] ? 'rgba(255,77,109,.45)' : 'rgba(0,229,160,.45)';
-              }
-            }
-          }
-        ]
-      }, true);
-    }).catch(function (e) {
-      host.innerHTML = '<div class="pp-loading">历史行情获取失败：' + esc(e && e.message) + '</div>';
+    if (!host) return;
+    if (!window.EB_KLINE) {
+      host.innerHTML = '<div class="pp-loading">K 线模块未加载，请刷新页面</div>';
+      return;
+    }
+    if (S.kline) { S.kline.dispose(); S.kline = null; }
+    var marks = [];
+    if (num(t.stop) > 0) marks.push({ y: num(t.stop), label: '止损 ' + fx(t.stop), color: '#ff4d6d', pos: 'insideStartTop' });
+    if (num(t.t1) > 0) marks.push({ y: num(t.t1), label: 'T1 ' + fx(t.t1), color: '#00e5a0', pos: 'insideStartTop' });
+    if (num(t.t2) > 0) marks.push({ y: num(t.t2), label: 'T2 ' + fx(t.t2), color: '#5eead4', pos: 'insideEndTop' });
+    marks.push({ y: num(t.buyPrice), label: '', color: '#f5b942', pos: 'insideStartTop' });
+    S.kline = window.EB_KLINE.mount(host, {
+      code: t.code, days: 240, compact: true, marks: marks,
+      pin: { date: t.buyDate, y: num(t.buyPrice), label: '买入' },
+      caption: '前复权 · 持仓标注'
     });
-  }
-
-  function fetchKline(code, days) {
-    var sid = secidOf(code);
-    if (!sid) return Promise.reject(new Error('不支持的代码'));
-    var u = 'https://push2his.eastmoney.com/api/qt/stock/kline/get?secid=' + sid +
-      '&klt=101&fqt=1&beg=19900101&end=20500101&lmt=' + (days || 240) +
-      '&fields1=f1,f2,f3,f4,f5,f6&fields2=f51,f52,f53,f54,f55,f56,f57';
-    return fetch('/api/stock/em?u=' + encodeURIComponent(u), { cache: 'no-store' })
-      .then(function (r) { return r.json(); })
-      .then(function (j) {
-        var kl = (j && j.data && j.data.klines) || [];
-        return kl.map(function (line) {
-          var a = line.split(',');
-          return { d: a[0], o: +a[1], c: +a[2], h: +a[3], l: +a[4], v: +a[5] };
-        });
-      });
   }
 
   /* ---------------- 开仓（供选股引擎调用） ---------------- */
@@ -1313,7 +1192,7 @@
   window.addEventListener('resize', function () {
     clearTimeout(window.__ppRz);
     window.__ppRz = setTimeout(function () {
-      if (S.chart) { try { S.chart.resize(); } catch (e) { /* ignore */ } }
+      if (S.kline) S.kline.resize();
       if (S._eqChart) { try { S._eqChart.resize(); } catch (e) { /* ignore */ } }
     }, 160);
   });

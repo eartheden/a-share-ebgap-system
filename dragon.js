@@ -242,7 +242,8 @@
       var risk = p.flag === 'risk';
       return '<tr' + (risk ? ' class="dg-risk-row"' : '') + '>' +
         '<td><span class="dg-score ' + (risk ? 'low' : cls) + '">' + fx(sc, 0) + '</span></td>' +
-        '<td><b>' + esc(p.name) + '</b><br><span class="dg-code">' + esc(p.code) + '</span></td>' +
+        '<td><button type="button" class="dg-stock" data-detail="' + esc(p.code) +
+        '" title="查看分时详情与 K 线"><b>' + esc(p.name) + '</b><br><span class="dg-code">' + esc(p.code) + '</span></button></td>' +
         '<td>' + boardCell(p) + '</td>' +
         '<td>' + fundCell(p) + '</td>' +
         '<td class="dg-up">' + pct(p.pct) + '</td>' +
@@ -286,6 +287,36 @@
         if (p) buyOne(p, b);
       });
     });
+
+    /* 详情委托只绑一次：paintPicks() 会重建 tbody，重复绑定会点一次弹两层 */
+    if (!box.dataset.detailBound) {
+      box.dataset.detailBound = '1';
+      box.addEventListener('click', function (e) {
+        var b = e.target.closest('[data-detail]');
+        if (!b) return;
+        var code = b.getAttribute('data-detail');
+        var p = S.picks.filter(function (x) { return x.code === code; })[0];
+        if (p) openDetail(p);
+      });
+    }
+  }
+
+  function openDetail(p) {
+    if (!window.EB_KLINE) { window.alert('K 线模块未加载，请刷新页面'); return; }
+    window.EB_KLINE.open({
+      code: p.code, name: p.name, days: 300,
+      caption: '前复权 · 龙头战法',
+      info: [
+        { k: '连板', v: (Number(p.board_num) || 0) ? Number(p.board_num) + ' 板' + (p.board_known === false ? '?' : '') : '首板' },
+        { k: '封单', v: p.fund != null ? fx(p.fund, 2) + ' 亿' : '—' },
+        { k: '封成比', v: p.fund_ratio != null ? fx(p.fund_ratio, 2) + ' ×' : '—' },
+        { k: '涨幅', v: pct(p.pct) },
+        { k: '主力', v: p.inflow != null ? fx(p.inflow, 2) + ' 亿' : '—' },
+        { k: '炸板', v: p.zbc != null ? Number(p.zbc) + ' 次' : '—' },
+        { k: '评分', v: fx(p.score, 0) },
+        { k: '入选理由', v: p.reason || '—' }
+      ]
+    });
   }
 
   function buyOne(p, btn) {
@@ -320,6 +351,10 @@
     render();
     if (!S.loaded) load();
   }
+
+  document.addEventListener('eb:view', function (e) {
+    if ((!e.detail || e.detail.view !== 'dragon') && window.EB_KLINE) window.EB_KLINE.close();
+  });
 
   window.EB_DRAGON = {
     render: render, enter: enter,

@@ -248,34 +248,119 @@ def _tencent_ulist_em(secids_param, fltt=2):
     return {'rc': 0, 'data': {'total': len(rows), 'diff': rows}}
 
 
-def _tencent_kline(secid, lmt=240, fqt=1):
+# 东财 klt → 腾讯周期。东财 push2his 在当前网络下不可达，腾讯兜底必须
+# 按同一个 klt 取数——之前忽略 klt，导致"周K/月K"实际画的都是日K。
+_T_KLINE_KINDS = {
+    101: ('fqkline', 'day', True),
+    102: ('fqkline', 'week', True),
+    103: ('fqkline', 'month', True),
+    1: ('mkline', 'm1', False),
+    5: ('mkline', 'm5', False),
+    15: ('mkline', 'm15', False),
+    30: ('mkline', 'm30', False),
+    60: ('mkline', 'm60', False),
+}
+
+
+def _kdate(s):
+    """腾讯时间戳 202611261500 / 20261126 → 东财日期格式"""
+    s = str(s)
+    if len(s) == 12 and s.isdigit():
+        return '%s-%s-%s %s:%s' % (s[:4], s[4:6], s[6:8], s[8:10], s[10:12])
+    if len(s) == 8 and s.isdigit():
+        return '%s-%s-%s' % (s[:4], s[4:6], s[6:8])
+    return s
+
+
+def _tencent_kline(secid, lmt=240, fqt=1, klt=101):
     """腾讯 K 线 → 东财 /api/qt/stock/kline/get 的 klines 结构。
 
-    返回字段顺序与东财 fields2=f51..f57 一致：日期,开,收,高,低,成交量,...
-    fqt=1（前复权）对应腾讯 qfqday；fqt=0 用 day。"""
+    klt: 1/5/15/30/60 分钟、101 日、102 周、103 月。
+    分钟线不复权；日/周/月按 fqt=1 取前复权（qfqday/qfqweek/qfqmonth）。
+    """
     m = re.match(r'^([01])\.(\d{6})$', secid or '')
     if not m:
         raise ValueError('secid 无法解析')
     sym = ('sh' if m.group(1) == '1' else 'sz') + m.group(2)
-    key = 'qfqday' if int(fqt or 0) == 1 else 'day'
-    url = ('https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param=%s,day,,,%d,%s'
-           % (sym, max(1, min(1000, int(lmt or 240))), 'qfq' if key == 'qfqday' else ''))
+    try:
+        klt = int(klt or 101)
+    except (TypeError, ValueError):
+        klt = 101
+    kind, key, _fq = _T_KLINE_KINDS.get(klt, _T_KLINE_KINDS[101])
+    n = max(1, min(1000, int(lmt or 240)))
+    if kind == 'mkline':
+        # web.ifzq.gtimg.cn 的 mkline 在当前网络下握手会 EOF，用裸域名
+        url = 'https://ifzq.gtimg.cn/appstock/app/kline/mkline?param=%s,%s,,%d' % (sym, key, n)
+        data_key = key
+    else:
+        qfq = int(fqt or 0) == 1
+        data_key = ('qfq' if qfq else '') + key
+        url = ('https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param=%s,%s,,,%d,%s'
+               % (sym, key, n, 'qfq' if qfq else ''))
     req = urllib.request.Request(url, headers={
         'Referer': 'https://gu.qq.com/', 'User-Agent': 'Mozilla/5.0'})
     with urllib.request.urlopen(req, timeout=10) as r:
         j = json.loads(r.read().decode('utf-8', 'replace'))
     node = (j.get('data') or {}).get(sym) or {}
-    days = node.get(key) or node.get('day') or []
+    rows = node.get(data_key) or node.get(key) or []
     klines = []
-    for row in days:
+    for row in rows:
         if len(row) < 6:
             continue
         # 东财 klines: 日期,开,收,高,低,成交量,成交额,振幅,涨跌幅,涨跌额,换手率
-        klines.append(','.join([str(row[0]), str(row[1]), str(row[2]), str(row[3]),
-                                str(row[4]), str(row[5]), '', '', '', '', '']))
+        klines.append(','.join([_kdate(row[0]), str(row[1]), str(row[2]),
+                                str(row[3]), str(row[4]), str(row[5]), '', '', '', '', '']))
     if not klines:
-        raise ValueError('腾讯 K 线返回为空')
-    return {'rc': 0, 'data': {'code': m.group(2), 'klines': klines, 'src': 'tencent'}}
+        raise ValueError('腾讯 K 线返回为空（klt=%s）' % klt)
+    return {'rc': 0, 'data': {'code': m.group(2), 'klines': klines,
+                              'src': 'tencent', 'klt': klt}}
+
+
+def _tencent_trends(secid):
+    """腾讯分时 → 东财 /api/qt/stock/trends2/get 的 trends 结构。
+
+    东财每项：'YYYY-MM-DD HH:MM,价格,累计量(手),累计额,均价'；
+    腾讯 minute/query 给 'HHMM 价 累计量 累计额'，
+    均价用 累计额/(累计量×100) 算回来（A 股 1 手 = 100 股）。
+    """
+    m = re.match(r'^([01])\.(\d{6})$', secid or '')
+    if not m:
+        raise ValueError('secid 无法解析')
+    sym = ('sh' if m.group(1) == '1' else 'sz') + m.group(2)
+    url = 'https://web.ifzq.gtimg.cn/appstock/app/minute/query?code=' + sym
+    req = urllib.request.Request(url, headers={
+        'Referer': 'https://gu.qq.com/', 'User-Agent': 'Mozilla/5.0'})
+    with urllib.request.urlopen(req, timeout=10) as r:
+        j = json.loads(r.read().decode('utf-8', 'replace'))
+    node = (j.get('data') or {}).get(sym) or {}
+    qt = (node.get('qt') or {}).get(sym) or []
+    try:
+        pre = float(qt[4]) if len(qt) > 4 else 0.0
+    except (TypeError, ValueError):
+        pre = 0.0
+    blob = node.get('data') or {}
+    day = _kdate(str(blob.get('date') or time.strftime('%Y%m%d')))
+    trends = []
+    for line in (blob.get('data') or []):
+        a = str(line).split()
+        if len(a) < 3:
+            continue
+        t = a[0]
+        if len(t) == 4 and t.isdigit():
+            t = t[:2] + ':' + t[2:]
+        avg = ''
+        try:
+            vol, amt = float(a[2]), float(a[3])
+            if vol > 0 and amt > 0:
+                avg = '%.3f' % (amt / (vol * 100))
+        except (TypeError, ValueError):
+            pass
+        trends.append(','.join([day + ' ' + t, a[1], a[2],
+                                a[3] if len(a) > 3 else '', avg]))
+    if not trends:
+        raise ValueError('腾讯分时返回为空')
+    return {'rc': 0, 'data': {'code': m.group(2), 'preClose': pre,
+                              'prePrice': pre, 'trends': trends, 'src': 'tencent'}}
 
 
 def stock_proxy_payload(qs):
@@ -322,18 +407,29 @@ def stock_proxy_payload(qs):
             except Exception as e2:  # noqa: BLE001
                 return {'ok': False, 'error': '行情接口不可达（东财与备用源均失败：%s / %s）' % (e, e2)}, 502
         elif '/api/qt/stock/kline/get' in url:
-            # K 线兜底：虚拟持仓抽屉的图表依赖它，东财 push2his 常被网络拦截
+            # K 线兜底：必须透传 klt，否则"周K/月K/分钟K"全被当成日线
             m_sid = re.search(r'secid=([0-9]+\.[0-9]{6})', url)
             m_lmt = re.search(r'[?&]lmt=(\d+)', url)
             m_fqt = re.search(r'[?&]fqt=(\d+)', url)
+            m_klt = re.search(r'[?&]klt=(\d+)', url)
             try:
                 body = json.dumps(_tencent_kline(
                     m_sid.group(1) if m_sid else '',
                     lmt=int(m_lmt.group(1)) if m_lmt else 240,
                     fqt=int(m_fqt.group(1)) if m_fqt else 1,
+                    klt=int(m_klt.group(1)) if m_klt else 101,
                 ), ensure_ascii=False).encode('utf-8')
             except Exception as e2:  # noqa: BLE001
                 return {'ok': False, 'error': 'K 线接口不可达（东财与备用源均失败：%s / %s）' % (e, e2)}, 502
+        elif '/api/qt/stock/trends2/get' in url:
+            # 分时兜底：东财 trends2 与 push2his 同域，同样常被网络拦
+            m = re.search(r'secid=([0-9]+\.[0-9]{6})', url)
+            if not m:
+                return {'ok': False, 'error': '分时接口缺少合法 secid'}, 400
+            try:
+                body = json.dumps(_tencent_trends(m.group(1)), ensure_ascii=False).encode('utf-8')
+            except Exception as e2:  # noqa: BLE001
+                return {'ok': False, 'error': '分时接口不可达（东财与备用源均失败：%s / %s）' % (e, e2)}, 502
         else:
             return {'ok': False, 'error': '数据接口不可达：%s' % e}, 502
     with _cache_lock:

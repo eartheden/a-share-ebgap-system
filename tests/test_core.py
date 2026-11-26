@@ -19,6 +19,7 @@ import auth
 import store
 from market import (dragon_emotion_label, dragon_score, _limit_board,
                     zt_broken_rate, _pool_row)
+from stock_proxy import _kdate, _T_KLINE_KINDS
 
 
 class TestDatabase(unittest.TestCase):
@@ -160,6 +161,23 @@ class TestZtPool(unittest.TestCase):
         """数据源没给封单额时跳过该项，不能崩也不能当 0 扣分"""
         bare = {'turnover': 8.0, 'fcap': 60.0, 'inflow': 0.5}
         self.assertGreater(dragon_score(bare, 1, 0), 0)
+
+
+class TestKlinePeriods(unittest.TestCase):
+    """K 线周期映射：腾讯兜底曾忽略 klt，导致周K/月K/分钟K全画成日K。"""
+
+    def test_all_periods_mapped(self):
+        for k in (101, 102, 103, 1, 5, 15, 30, 60):
+            self.assertIn(k, _T_KLINE_KINDS)
+        self.assertNotEqual(_T_KLINE_KINDS[101][1], _T_KLINE_KINDS[102][1])
+        self.assertNotEqual(_T_KLINE_KINDS[101][1], _T_KLINE_KINDS[103][1])
+        self.assertEqual(_T_KLINE_KINDS[5][0], 'mkline')
+        self.assertEqual(_T_KLINE_KINDS[101][0], 'fqkline')
+
+    def test_kdate_format(self):
+        self.assertEqual(_kdate('202611261500'), '2026-11-26 15:00')
+        self.assertEqual(_kdate('20261126'), '2026-11-26')
+        self.assertEqual(_kdate('2026-11-26'), '2026-11-26')
 
 
 if __name__ == '__main__':

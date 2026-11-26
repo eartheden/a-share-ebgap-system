@@ -957,6 +957,7 @@
   ];
 
   var CHARTS = {};
+  var STOCK_KLINE = null;
   function chart(id) {
     var el = document.getElementById(id);
     if (!el || !window.echarts) return null;
@@ -1160,7 +1161,7 @@
 
     var klineCard =
       '<div class="card">' +
-      '<div class="card-h"><h2>近 120 个交易日走势</h2><span class="hint">前复权 · MA20 / MA60</span></div>' +
+      '<div class="card-h"><h2>近 120 个交易日走势</h2><span class="hint">前复权 · MA / 成交量 / MACD · 可切 KDJ / RSI 与周月线</span></div>' +
       '<div id="sa-kline" class="sa-kline"></div>' +
       '</div>';
 
@@ -1270,47 +1271,17 @@
       }, true);
     }
 
-    // K 线
-    var kl = chart('sa-kline');
-    if (kl) {
-      var seg2 = A.kline.slice(-120);
-      var closes = A.kline.map(function (x) { return x.c; });
-      var offset = A.kline.length - seg2.length;
-      function maLine(n) {
-        var out = [];
-        for (var i = 0; i < seg2.length; i++) {
-          var idx = offset + i;
-          out.push(smaAt(closes, n, idx));
-        }
-        return out;
-      }
-      kl.setOption({
-        grid: { left: 8, right: 12, top: 26, bottom: 8, containLabel: true },
-        legend: { top: 0, itemWidth: 14, itemHeight: 8, textStyle: { color: '#8b929c', fontSize: 10 } },
-        xAxis: {
-          type: 'category', data: seg2.map(function (x) { return x.d; }),
-          axisLine: { lineStyle: { color: '#e4e1da' } }, axisTick: { show: false },
-          axisLabel: { color: '#8b929c', fontSize: 9.5 }
-        },
-        yAxis: {
-          scale: true, axisLine: { show: false }, axisTick: { show: false },
-          splitLine: { lineStyle: { color: '#f2efe9' } },
-          axisLabel: { color: '#8b929c', fontSize: 9.5 }
-        },
-        tooltip: { trigger: 'axis', axisPointer: { type: 'cross' } },
-        series: [
-          {
-            name: 'K线', type: 'candlestick',
-            data: seg2.map(function (x) { return [x.o, x.c, x.l, x.h]; }),
-            itemStyle: {
-              color: '#c0442a', color0: '#1a7f5a',
-              borderColor: '#c0442a', borderColor0: '#1a7f5a'
-            }
-          },
-          { name: 'MA20', type: 'line', data: maLine(20), smooth: true, showSymbol: false, lineStyle: { width: 1.4, color: '#a8761c' } },
-          { name: 'MA60', type: 'line', data: maLine(60), smooth: true, showSymbol: false, lineStyle: { width: 1.4, color: '#2c5f8a' } }
-        ]
-      }, true);
+    // K 线：共享模块。A.kline 已经抓到，直接传入，避免同一只票重复请求。
+    var klHost = document.getElementById('sa-kline');
+    if (klHost && window.EB_KLINE) {
+      if (STOCK_KLINE) STOCK_KLINE.dispose();
+      STOCK_KLINE = window.EB_KLINE.mount(klHost, {
+        code: A.quote.code, data: A.kline,
+        days: Array.isArray(A.kline) ? A.kline.length : 240,
+        caption: '前复权 · 近 ' + (Array.isArray(A.kline) ? A.kline.length : 0) + ' 日'
+      });
+    } else if (klHost) {
+      klHost.innerHTML = '<p class="foot-note">K 线模块未加载，请刷新页面。</p>';
     }
 
     // 结果区刚由 hidden 切为可见，首帧拿到的宽度可能还是 0，下一帧补一次 resize
