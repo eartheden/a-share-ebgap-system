@@ -11,7 +11,8 @@
   var S = {
     loaded: false, loading: false,
     series: [], picks: [], meta: null, overview: null, error: null,
-    showAllRisk: false, sector: null, board: null
+    showAllRisk: false, sector: null, board: null,
+    trendView: 'line', trendDay: null, trendStage: null
   };
 
   function el(id) { return document.getElementById(id); }
@@ -52,8 +53,13 @@
         '<h2>主线板块</h2><span id="dg-sec-meta">点选筛选候选</span></div>' +
         '<div id="dg-sectors" class="dg-sectors"></div></section>' +
         '<section class="dg-card dg-tr-card"><div class="dg-card-h">' +
-        '<h2>情绪趋势</h2><span>近 15 个交易日</span></div>' +
-        '<div id="dg-trend" class="dg-trend"></div></section>' +
+        '<h2>情绪趋势</h2><div class="dg-tv">' +
+        '<button type="button" data-tv="line">趋势线</button>' +
+        '<button type="button" data-tv="strip">情绪带</button>' +
+        '<button type="button" data-tv="bar">柱状</button>' +
+        '</div></div>' +
+        '<div id="dg-trend" class="dg-trend"></div>' +
+        '<div id="dg-trend-detail" class="dg-trend-detail" hidden></div></section>' +
         '</div>' +
         '<section class="dg-card dg-lad-card"><div class="dg-card-h">' +
         '<h2>连板天梯</h2><span>点层筛选候选</span></div>' +
@@ -74,6 +80,23 @@
         if ((b = e.target.closest('[data-lad]'))) {
           var n = Number(b.getAttribute('data-lad'));
           S.board = (S.board === n ? null : n); paint(); return;
+        }
+        if ((b = e.target.closest('[data-tv]'))) {
+          S.trendView = b.getAttribute('data-tv');
+          S.trendDay = null; S.trendStage = null;
+          paintTrend(); paintTrendDetail(); return;
+        }
+        if ((b = e.target.closest('[data-day]'))) {
+          var day = b.getAttribute('data-day');
+          S.trendDay = (S.trendDay === day ? null : day);
+          S.trendStage = null;
+          paintTrend(); paintTrendDetail(); return;
+        }
+        if ((b = e.target.closest('[data-stage]'))) {
+          var st = b.getAttribute('data-stage');
+          S.trendStage = (S.trendStage === st ? null : st);
+          S.trendDay = null;
+          paintTrend(); paintTrendDetail(); return;
         }
         if (e.target.closest('#dg-risk-toggle')) {
           S.showAllRisk = !S.showAllRisk; paintPicks(); return;
@@ -145,6 +168,7 @@
     paintTape();
     paintSectors();
     paintTrend();
+    paintTrendDetail();
     paintLadderH();
     paintPicks();
   }
@@ -206,33 +230,171 @@
   }
 
   /* 情绪趋势：涨停家数柱状 + 阶段色，样本不足时明说 */
+  var TREND_COLOR = { '冰点': '#85B7EB', '启动': '#5DCAA5', '发酵': '#FAC775', '高潮': '#F09595', '退潮': '#B4B2A9' };
+  var STAGE_NOTE = {
+    '冰点': '涨停稀少、高度被压，轻仓试错，别急着追板。',
+    '启动': '首板开始活跃，观察有没有能连续封板的方向。',
+    '发酵': '主线逐渐清晰，跟随资金最集中的板块做接力。',
+    '高潮': '连板高度和涨停数同时冲顶，只减不加，防止高位接盘。',
+    '退潮': '跌停或炸板失控，空仓观望比抄底更重要。'
+  };
+
+  function trendFoot(arr, hint) {
+    return '<div class="dg-trend-foot"><span>' + esc(arr[0].date) + '</span>' +
+      '<span>' + esc(hint) + '</span><span>' + esc(arr[arr.length - 1].date) + '</span></div>';
+  }
+  function trendMax(arr) {
+    return Math.max.apply(null, arr.map(function (d) { return d.limit_up || 0; }).concat([1]));
+  }
+
+  /* 视图一：趋势线。连续变化比柱子更容易看出拐点，
+     数据点颜色仍是情绪阶段，点任意一点展开当天详情。 */
+  function trendLine(arr) {
+    var W = 600, H = 110, top = 12, bot = 10;
+    var max = trendMax(arr), step = W / Math.max(1, arr.length - 1);
+    var pts = arr.map(function (d, i) {
+      return { x: i * step, y: top + (H - top - bot) * (1 - (d.limit_up || 0) / max), d: d };
+    });
+    var path = pts.map(function (p, i) {
+      return (i ? 'L' : 'M') + p.x.toFixed(1) + ',' + p.y.toFixed(1);
+    }).join(' ');
+    var area = path + ' L' + W + ',' + H + ' L0,' + H + ' Z';
+    var sel = null;
+    pts.forEach(function (p) { if (p.d.date === S.trendDay) sel = p; });
+    var dots = pts.map(function (p) {
+      var on = p.d.date === S.trendDay;
+      return '<circle cx="' + p.x.toFixed(1) + '" cy="' + p.y.toFixed(1) + '" r="' +
+        (on ? 4.2 : 2.2) + '" fill="' + (TREND_COLOR[p.d.emotion] || '#888780') +
+        '" stroke="#0c1220" stroke-width="1"/>';
+    }).join('');
+    var hits = pts.map(function (p) {
+      return '<rect class="dg-hit" data-day="' + esc(p.d.date) + '" x="' +
+        (p.x - step / 2).toFixed(1) + '" y="0" width="' + step.toFixed(1) +
+        '" height="' + H + '" fill="transparent"/>';
+    }).join('');
+    return '<div class="dg-line-wrap"><svg viewBox="0 0 ' + W + ' ' + H +
+      '" preserveAspectRatio="none">' +
+      '<defs><linearGradient id="dgTrendGrad" x1="0" y1="0" x2="0" y2="1">' +
+      '<stop offset="0%" stop-color="#ff6b81" stop-opacity=".30"/>' +
+      '<stop offset="100%" stop-color="#ff6b81" stop-opacity="0"/></linearGradient></defs>' +
+      '<path d="' + area + '" fill="url(#dgTrendGrad)"/>' +
+      '<path d="' + path + '" fill="none" stroke="#ff6b81" stroke-width="2" stroke-linejoin="round"/>' +
+      dots +
+      (sel ? '<line x1="' + sel.x.toFixed(1) + '" y1="0" x2="' + sel.x.toFixed(1) +
+        '" y2="' + H + '" stroke="#7dd3fc" stroke-dasharray="3 3" stroke-width="1"/>' : '') +
+      hits + '</svg></div>' + trendFoot(arr, '涨停家数 · 点任意点看详情');
+  }
+
+  /* 视图二：情绪带。等宽色格，颜色=阶段、高度=涨停强度，
+     一眼看出"哪几天是高潮、连着几天退潮"——柱图表达不了这个。 */
+  function trendStrip(arr) {
+    var max = trendMax(arr);
+    return '<div class="dg-strip">' + arr.map(function (d) {
+      var on = S.trendDay === d.date;
+      var c = TREND_COLOR[d.emotion] || '#888780';
+      return '<button type="button" class="dg-strip-c' + (on ? ' on' : '') +
+        '" data-day="' + esc(d.date) + '" style="--sc:' + c +
+        '" title="' + esc(d.date) + ' · ' + esc(d.emotion || '') + ' · 涨停 ' + (d.limit_up || 0) + '">' +
+        '<span class="dg-strip-bar" style="height:' + Math.max(10, (d.limit_up || 0) / max * 100).toFixed(0) + '%"></span>' +
+        '<b>' + (d.limit_up || 0) + '</b><em>' + esc(String(d.date).slice(5)) + '</em></button>';
+    }).join('') + '</div>' + trendFoot(arr, '色块=情绪阶段 · 高度=涨停家数 · 点击看详情');
+  }
+
+  /* 视图三：柱状（原版），保留作为量纲最直观的对照 */
+  function trendBars(arr) {
+    var max = trendMax(arr);
+    return '<div class="dg-bars">' + arr.map(function (d) {
+      var h = Math.round((d.limit_up || 0) / max * 100);
+      var on = S.trendDay === d.date;
+      return '<div class="dg-bar-wrap' + (on ? ' on' : '') + '"><button type="button" class="dg-bar" ' +
+        'data-day="' + esc(d.date) + '" title="' + esc(d.date) + ' · 涨停 ' + (d.limit_up || 0) +
+        ' · ' + esc(d.emotion || '') + '" style="height:' + Math.max(4, h) +
+        '%;background:' + (TREND_COLOR[d.emotion] || '#888780') + '"></button></div>';
+    }).join('') + '</div>' + trendFoot(arr, '涨停家数 · 颜色=情绪阶段 · 点击看详情');
+  }
+
+  function trendStages(arr) {
+    var cur = (S.meta && S.meta.emotion) || (S.series[0] && S.series[0].emotion) || '';
+    return '<div class="dg-stages">' + ['冰点', '启动', '发酵', '高潮', '退潮'].map(function (s) {
+      var days = arr.filter(function (d) { return d.emotion === s; });
+      var avg = days.length ? Math.round(days.reduce(function (a, d) {
+        return a + (d.limit_up || 0); }, 0) / days.length) : 0;
+      return '<button type="button" class="dg-st' + (s === cur ? ' on ' + (EMOTION_CLS[s] || '') : '') +
+        (S.trendStage === s ? ' sel' : '') + '" data-stage="' + s +
+        '" title="近 ' + arr.length + ' 日出现 ' + days.length + ' 天 · 平均涨停 ' + avg + ' 家">' +
+        s + '<small>' + esc(STAGE_TIP[s]) + '</small></button>';
+    }).join('') + '</div>';
+  }
+
   function paintTrend() {
     var box = $('dg-trend'); if (!box) return;
-    var arr = S.series.slice().reverse();
+    document.querySelectorAll('[data-tv]').forEach(function (b) {
+      b.classList.toggle('on', b.getAttribute('data-tv') === S.trendView);
+    });
+    var arr = trendData();
     if (arr.length < 3) {
       box.innerHTML = '<div class="dg-trend-empty"><b>样本累积中 · ' + arr.length + ' / 3 天</b>' +
         '点「生成今日清单」会自动补齐最近 15 个交易日</div>';
       return;
     }
-    var color = { '冰点': '#85B7EB', '启动': '#5DCAA5', '发酵': '#FAC775', '高潮': '#F09595', '退潮': '#B4B2A9' };
-    var max = Math.max.apply(null, arr.map(function (d) { return d.limit_up || 0; }).concat([1]));
-    box.innerHTML = '<div class="dg-bars">' + arr.map(function (d) {
-      var h = Math.round((d.limit_up || 0) / max * 100);
-      return '<div class="dg-bar-wrap" title="' + esc(d.date) + ' · 涨停 ' + (d.limit_up || 0) +
-        (d.broken_rate != null ? ' · 炸板率 ' + fx(d.broken_rate, 0) + '%' : '') +
-        ' · ' + esc(d.emotion || '') + '"><div class="dg-bar" style="height:' + Math.max(4, h) +
-        '%;background:' + (color[d.emotion] || '#888780') + '"></div></div>';
-    }).join('') + '</div>' +
-      '<div class="dg-trend-foot"><span>' + esc(arr[0].date) + '</span>' +
-      '<span>涨停家数 · 颜色=情绪阶段</span><span>' + esc(arr[arr.length - 1].date) + '</span></div>';
-    /* 阶段条填住趋势卡下半部分，同时保留五个阶段的定位——
-       原来那段被砍掉的"情绪周期"信息在这里以更紧凑的形式回来。 */
-    var cur = (S.meta && S.meta.emotion) || (S.series[0] && S.series[0].emotion) || '';
-    var stages = ['冰点', '启动', '发酵', '高潮', '退潮'];
-    box.innerHTML += '<div class="dg-stages">' + stages.map(function (s) {
-      return '<div class="dg-st' + (s === cur ? ' on ' + (EMOTION_CLS[s] || '') : '') + '">' +
-        s + '<small>' + esc(STAGE_TIP[s]) + '</small></div>';
-    }).join('') + '</div>';
+    box.innerHTML = (S.trendView === 'strip' ? trendStrip(arr)
+      : S.trendView === 'bar' ? trendBars(arr) : trendLine(arr)) + trendStages(arr);
+  }
+
+  function trendData() { return S.series.slice().reverse(); }
+
+  function tdItem(k, v) {
+    return '<div><i>' + esc(k) + '</i><b>' + esc(v) + '</b></div>';
+  }
+
+  /* 点柱子/数据点/阶段块后，在卡内展开详情——不弹窗，不遮挡清单 */
+  function paintTrendDetail() {
+    var box = $('dg-trend-detail'); if (!box) return;
+    if (S.trendStage) {
+      var st = S.trendStage;
+      var days = trendData().filter(function (d) { return d.emotion === st; });
+      var avgLu = days.length ? Math.round(days.reduce(function (a, d) {
+        return a + (d.limit_up || 0); }, 0) / days.length) : 0;
+      var avgBoard = days.length ? (days.reduce(function (a, d) {
+        return a + (d.max_board || 0); }, 0) / days.length).toFixed(1) : '0';
+      box.innerHTML =
+        '<div class="dg-td-h"><b>' + esc(st) + '</b><span>近 ' + trendData().length + ' 日回溯</span>' +
+        '<button type="button" class="dg-td-x" data-stage="' + esc(st) + '">收起</button></div>' +
+        '<div class="dg-td-grid">' + tdItem('出现天数', days.length + ' 天') +
+        tdItem('平均涨停', avgLu + ' 家') + tdItem('平均最高板', avgBoard + ' 板') +
+        tdItem('操作提示', STAGE_TIP[st] || '') + '</div>' +
+        '<p class="dg-td-note">' + esc(STAGE_NOTE[st] || '') + '</p>';
+      box.hidden = false;
+      return;
+    }
+    if (!S.trendDay) { box.hidden = true; box.innerHTML = ''; return; }
+    var d = S.series.filter(function (x) { return x.date === S.trendDay; })[0];
+    if (!d) { box.hidden = true; box.innerHTML = ''; return; }
+    var ladder = [];
+    if (d.board_ladder) {
+      try { ladder = JSON.parse(d.board_ladder) || []; } catch (e) { ladder = []; }
+    }
+    var ladText = ladder.map(function (x) {
+      if (x && x.board != null && x.n) return (Number(x.board) <= 1 ? '首板' : x.board + '板') + '×' + x.n;
+      return '';
+    }).filter(Boolean).join(' · ');
+    box.innerHTML =
+      '<div class="dg-td-h"><b>' + esc(d.date) + '</b>' +
+      '<span class="dg-td-emo ' + (EMOTION_CLS[d.emotion] || '') + '">' + esc(d.emotion || '—') +
+      ' · ' + esc(STAGE_TIP[d.emotion] || '') + '</span>' +
+      '<button type="button" class="dg-td-x" data-day="' + esc(d.date) + '">收起</button></div>' +
+      '<div class="dg-td-grid">' +
+      tdItem('涨停', (d.limit_up != null ? d.limit_up : '—') + ' 家') +
+      tdItem('跌停', (d.limit_down != null ? d.limit_down : '—') + ' 家') +
+      tdItem('最高连板', (d.max_board || 0) + ' 板') +
+      tdItem('炸板率', d.broken_rate != null ? fx(d.broken_rate, 1) + '%' : '—') +
+      tdItem('涨跌比', d.up_ratio != null ? fx(d.up_ratio, 1) + '%' : '—') +
+      /* 历史回补拿不到成交额，落库是 0；显示 0 亿会被误读成真的零成交 */
+      tdItem('两市成交', d.amount > 0 ? fx(d.amount, 0) + ' 亿' : '—') +
+      '</div>' +
+      (ladText ? '<div class="dg-td-ladder">连板梯队 ' + esc(ladText) + '</div>' : '') +
+      '<p class="dg-td-note">' + esc(STAGE_NOTE[d.emotion] || '') + '</p>';
+    box.hidden = false;
   }
 
   /* 连板天梯：横排可点，点某层筛清单 */
@@ -403,6 +565,7 @@
       S.loaded = false; S.loading = false;
       S.series = []; S.picks = []; S.meta = null; S.overview = null;
       S.error = null; S.showAllRisk = false; S.sector = null; S.board = null;
+      S.trendView = 'line'; S.trendDay = null; S.trendStage = null;
       if (el('dg-tape')) paint();
     },
     reload: function () { S.loaded = false; load(); }

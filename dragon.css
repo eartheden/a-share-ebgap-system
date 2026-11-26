@@ -79,26 +79,89 @@
 .dg-sec b { flex: 0 0 18px; text-align: right; font-size: 11.5px; color: var(--ink); font-variant-numeric: tabular-nums; }
 .dg-sec em { flex: 0 0 50px; text-align: right; font-style: normal; font-size: 10px; color: var(--ink3); font-variant-numeric: tabular-nums; }
 
-/* 趋势 */
-/* 必须是 block：柱状图和阶段条要上下排，
-   flex 会把阶段条挤成右侧一竖列。 */
+/* 趋势：三种视图 + 点击详情 */
+.dg-card-h, .dg-trend, .dg-stages { user-select: none; }
+.dg-tv { display: inline-flex; gap: 1px; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+.dg-tv button {
+  appearance: none; border: 0; background: transparent; color: var(--ink3);
+  font: inherit; font-size: 10px; padding: 4px 8px; cursor: pointer;
+}
+.dg-tv button + button { border-left: 1px solid var(--line); }
+.dg-tv button:hover { color: var(--ink); }
+.dg-tv button.on { color: var(--acc); background: rgba(56,189,248,.13); }
+
+/* block 才能让折线/色带和阶段条上下排，flex 会把阶段条挤成右侧一竖列 */
 .dg-tr-card .dg-trend { min-height: 128px; display: block; }
-.dg-bars { display: flex; align-items: flex-end; gap: 4px; width: 100%; height: 108px; }
+.dg-line-wrap { width: 100%; height: 110px; }
+.dg-line-wrap svg { width: 100%; height: 100%; display: block; overflow: visible; }
+.dg-hit { cursor: pointer; }
+
+.dg-bars { display: flex; align-items: flex-end; gap: 4px; width: 100%; height: 110px; }
 .dg-bar-wrap { flex: 1; height: 100%; display: flex; align-items: flex-end; min-width: 3px; }
-.dg-bar { width: 100%; border-radius: 2px 2px 0 0; opacity: .92; min-height: 3px; }
+.dg-bar {
+  appearance: none; border: 0; width: 100%; padding: 0; cursor: pointer;
+  border-radius: 3px 3px 0 0; opacity: .82; min-height: 3px;
+  transition: opacity .15s;
+}
+.dg-bar:hover { opacity: 1; }
+.dg-bar-wrap.on .dg-bar { opacity: 1; box-shadow: 0 0 0 1px var(--acc); }
+
+.dg-strip { display: flex; gap: 3px; height: 110px; }
+.dg-strip-c {
+  flex: 1; position: relative; min-width: 0; padding: 0; overflow: hidden;
+  border: 1px solid transparent; border-radius: 4px; background: var(--side2);
+  color: var(--ink3); cursor: pointer; font: inherit;
+  display: flex; flex-direction: column; justify-content: flex-end; align-items: center;
+}
+.dg-strip-c:hover, .dg-strip-c.on { border-color: var(--sc); }
+.dg-strip-bar {
+  position: absolute; left: 0; right: 0; bottom: 0;
+  background: var(--sc); opacity: .6; border-radius: 3px 3px 0 0;
+}
+.dg-strip-c b { position: relative; font-size: 11px; color: var(--ink); font-weight: 600; line-height: 1.2; }
+.dg-strip-c em { position: relative; font-style: normal; font-size: 9px; margin-bottom: 4px; }
+
 .dg-trend-foot { display: flex; justify-content: space-between; margin-top: 7px; font-size: 10px; color: var(--ink3); }
 .dg-stages { display: flex; gap: 5px; margin-top: 12px; }
 .dg-st {
-  flex: 1; padding: 6px 2px; border-radius: 5px; text-align: center;
-  background: var(--side2); font-size: 11px; color: var(--ink3); opacity: .55;
+  flex: 1; appearance: none; border: 1px solid transparent; border-radius: 5px;
+  padding: 6px 2px; background: var(--side2); font: inherit; font-size: 11px;
+  color: var(--ink3); opacity: .55; cursor: pointer;
 }
-.dg-st small { display: block; margin-top: 3px; font-size: 9px; color: var(--ink3); }
+.dg-st small { display: block; margin-top: 3px; font-size: 9px; }
+.dg-st:hover { opacity: .85; }
+.dg-st.sel { box-shadow: inset 0 0 0 1px var(--acc); }
 .dg-st.on { opacity: 1; background: rgba(56,189,248,.1); box-shadow: inset 0 0 0 1px var(--acc); color: var(--ink); }
 .dg-st.on.ice { color: #85B7EB; }
 .dg-st.on.start { color: #5DCAA5; }
 .dg-st.on.ferment { color: #FAC775; }
 .dg-st.on.peak { color: #F09595; }
 .dg-st.on.ebb { color: #B4B2A9; }
+
+/* 点击后展开的当日/阶段详情 */
+.dg-trend-detail {
+  margin-top: 10px; padding: 10px 12px; border-radius: 7px;
+  background: rgba(56,189,248,.05); border: 1px solid rgba(56,189,248,.22);
+}
+.dg-trend-detail[hidden] { display: none; }
+.dg-td-h { display: flex; align-items: baseline; gap: 10px; margin-bottom: 8px; }
+.dg-td-h b { font-size: 12.5px; color: var(--ink); }
+.dg-td-h span { font-size: 10.5px; color: var(--ink3); }
+.dg-td-x {
+  margin-left: auto; appearance: none; border: 1px solid var(--line); background: transparent;
+  color: var(--ink3); font: inherit; font-size: 10px; padding: 2px 7px; border-radius: 4px; cursor: pointer;
+}
+.dg-td-grid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px; }
+.dg-td-grid > div { min-width: 0; }
+.dg-td-grid i { display: block; font-style: normal; font-size: 9.5px; color: var(--ink3); }
+.dg-td-grid b { display: block; margin-top: 3px; font-size: 12px; font-weight: 600; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dg-td-ladder { margin-top: 8px; font-size: 10.5px; color: var(--ink2); }
+.dg-td-note { margin: 8px 0 0; font-size: 10.5px; color: var(--ink3); line-height: 1.6; }
+.dg-td-emo.ice { color: #85B7EB; }
+.dg-td-emo.start { color: #5DCAA5; }
+.dg-td-emo.ferment { color: #FAC775; }
+.dg-td-emo.peak { color: #F09595; }
+.dg-td-emo.ebb { color: #B4B2A9; }
 .dg-trend-empty {
   width: 100%; text-align: center; padding: 18px 10px;
   border: 1px dashed var(--line); border-radius: 7px;
@@ -175,6 +238,7 @@
   .dg-tape-e { flex-basis: 110px; }
   .dg-tape-y { flex: 1 1 160px; }
   .dg-sectors { grid-template-columns: 1fr; }
+  .dg-td-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .dg-table { min-width: 860px; }
   .dg-table .c-ind { display: none; }
   .dg-table th:nth-child(5), .dg-table td:nth-child(5) { display: none; }
