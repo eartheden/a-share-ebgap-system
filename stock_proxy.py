@@ -439,6 +439,57 @@ def stock_proxy_payload(qs):
     return body, 200
 
 
+def stock_fflow_payload(qs):
+    """个股资金流历史 → 东财 fflow/daykline 的 klines 结构。
+
+    东财 push2 / push2his 的 fflow 接口在当前网络下都不可达，
+    资金面因此整块空掉。新浪 MoneyFlow 实测稳定，字段口径：
+      netamount = 主力净额（元），r0_net = 超大单净额（元）。
+    前端只消费 main 一列，空字符串字段保持结构对齐，不编造数字。
+    """
+    params = urllib.parse.parse_qs(qs or '')
+    secid = (params.get('secid') or [''])[0]
+    m = re.match(r'^([01])\.(\d{6})$', secid or '')
+    if not m:
+        return {'ok': False, 'error': '缺少合法 secid'}, 400
+    sym = ('sh' if m.group(1) == '1' else 'sz') + m.group(2)
+    try:
+        n = min(120, max(20, int((params.get('n') or ['60'])[0])))
+    except (TypeError, ValueError):
+        n = 60
+    url = ('https://vip.stock.finance.sina.com.cn/quotes_service/api/json_v2.php/'
+           'MoneyFlow.ssl_qsfx_zjlrqs?daima=%s&num=%d&sort=opendate&asc=0' % (sym, n))
+    try:
+        req = urllib.request.Request(url, headers={
+            'Referer': 'https://finance.sina.com.cn/',
+            'User-Agent': ('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) '
+                           'AppleWebKit/537.36 Chrome/120 Safari/537.36'),
+        })
+        with urllib.request.urlopen(req, timeout=10) as r:
+            rows = json.loads(r.read().decode('utf-8', 'replace'))
+    except Exception as e:  # noqa: BLE001
+        return {'ok': False, 'error': '资金流接口不可达：%s' % e}, 502
+    if not isinstance(rows, list):
+        return {'ok': False, 'error': '资金流接口返回异常'}, 502
+
+    klines = []
+    for row in rows:
+        day = str(row.get('opendate') or '')
+        try:
+            main = float(row.get('netamount') or 0)
+            huge = float(row.get('r0_net') or 0)
+        except (TypeError, ValueError):
+            continue
+        if not day:
+            continue
+        # 日期,主力,小单,中单,大单,超大单——后三列新浪不提供，留空
+        klines.append(','.join([day, '%.2f' % main, '', '', '', '%.2f' % huge]))
+    klines.reverse()  # 新浪倒序，东财 klines 是正序
+    if not klines:
+        return {'ok': False, 'error': '资金流数据为空'}, 502
+    return {'rc': 0, 'data': {'code': m.group(2), 'klines': klines, 'src': 'sina'}}, 200
+
+
 def stock_suggest_payload(qs):
     params = urllib.parse.parse_qs(qs or '')
     kw = (params.get('q') or params.get('input') or [''])[0].strip()

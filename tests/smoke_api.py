@@ -31,6 +31,8 @@ CASES = [
     ('dragon/list', '/api/dragon/list', lambda j: j.get('ok') is True, True),
     ('ai/status', '/api/ai/status', lambda j: 'provider' in j, True),
     ('stock/suggest', '/api/stock/suggest?q=600', lambda j: 'list' in j, True),
+    ('stock/fflow', '/api/stock/fflow?secid=0.002242&n=30',
+     lambda j: j.get('rc') == 0 and 'klines' in (j.get('data') or {}), True),
 ]
 
 

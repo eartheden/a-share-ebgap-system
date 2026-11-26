@@ -227,24 +227,36 @@
     }).catch(function () { return []; });
   }
 
+  var FLOW_ERR = false;
   function fetchFlow(sid) {
-    var url = 'https://push2his.eastmoney.com/api/qt/stock/fflow/daykline/get?secid=' + sid +
-      '&fields1=f1,f2,f3,f7&fields2=f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61&klt=101&lmt=0';
-    return jsonp(url).then(function (j) {
-      var kl = (j && j.data && j.data.klines) || [];
-      return kl.map(function (line) {
-        var a = line.split(',');
-        return {
-          d: a[0],
-          main: num(a[1]),       // 主力净流入（元）
-          small: num(a[2]),
-          mid: num(a[3]),
-          big: num(a[4]),
-          huge: num(a[5]),
-          mainPct: num(a[6])
-        };
-      });
-    }).catch(function () { return []; });
+    /* 东财 push2his / push2 的 fflow 接口在当前网络下都不可达，
+       资金面会整块空掉。改走本机代理的新浪 MoneyFlow，
+       代理已翻译成东财 klines 结构，下面的解析逻辑保持不变。 */
+    FLOW_ERR = false;
+    return fetch('/api/stock/fflow?secid=' + encodeURIComponent(sid) + '&n=60',
+      { cache: 'no-store' })
+      .then(function (r) {
+        return r.json().then(function (j) {
+          if (!r.ok) throw new Error((j && j.error) || ('资金流接口 HTTP ' + r.status));
+          return j;
+        });
+      })
+      .then(function (j) {
+        var kl = (j && j.data && j.data.klines) || [];
+        return kl.map(function (line) {
+          var a = line.split(',');
+          return {
+            d: a[0],
+            main: num(a[1]),       // 主力净额（元）
+            small: num(a[2]),
+            mid: num(a[3]),
+            big: num(a[4]),
+            huge: num(a[5]),       // 超大单净额（元）
+            mainPct: num(a[6])     // 新浪不提供占比，null；评分不依赖它
+          };
+        });
+      })
+      .catch(function () { FLOW_ERR = true; return []; });
   }
 
   function fetchBoard(quote, sid) {
@@ -542,7 +554,7 @@
   /* D5 资金面（10 分权重） */
   function scoreFund(f, floatCap) {
     var notes = [];
-    if (!f.length) return { s: 50, notes: ['无资金流数据'] };
+    if (!f.length) return { s: 50, notes: [FLOW_ERR ? '资金流数据源不可用，请稍后重试' : '无资金流数据'] };
     var recent = f.slice(-20);
     function sum(arr, n) {
       var seg = arr.slice(-n);
@@ -1176,7 +1188,8 @@
       '<p><b>数据来源：</b>东方财富公开行情与财报接口。行情截至 ' + dateTxt +
       ' 收盘；财务数据为 ' + (A.fin[0] ? A.fin[0].name : '最新报告期') + '（公告日 ' + (A.fin[0] ? A.fin[0].notice : '—') + '）。</p>' +
       '<p><b>评分口径：</b>六维加权（估值 22 / 盈利质量 20 / 成长 13 / 技术 20 / 资金 10 / 风险 15）。' +
-      '估值分位基于该股自身近 5 年日频 PE-TTM 序列；技术指标用前复权日线计算；资金面用主力净流入占流通市值比。</p>' +
+      '估值分位基于该股自身近 5 年日频 PE-TTM 序列；技术指标用前复权日线计算；' +
+      '资金面用主力净流入占流通市值比（新浪资金流口径，与东财/同花顺统计规则可能不同）。</p>' +
       '<p><b>基本面档案：</b>上方「公司名片」与下方「基本面档案」是独立异步加载的第二套判断，资料取自东方财富 F10 公开数据' +
       '（公司资料、主营构成、行业排名、十大股东与流通股东、股东户数、分红、股本结构）。管理层一栏只提供现任人员名单与职务，' +
       '不含履历、任期与薪酬；未来前景是基于公开财务与业务结构的规则化推演，不含行业景气调研、订单与产能验证，也不构成盈利预测。' +
