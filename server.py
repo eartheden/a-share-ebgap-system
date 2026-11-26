@@ -301,6 +301,8 @@ class Handler(SimpleHTTPRequestHandler):
             return self._json(stock_suggest_payload(qs))
         if self.path.startswith('/api/paper/list'):
             return self._json({'ok': True, 'trades': paper_list(uid)})
+        if self.path.startswith('/api/dragon/overview'):
+            return self._json(dragon_overview())
         if self.path.startswith('/api/dragon/list'):
             qs = urllib.parse.urlparse(self.path).query
             params = urllib.parse.parse_qs(qs)

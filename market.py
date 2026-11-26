@@ -1015,7 +1015,7 @@ def dragon_snapshot(user_id):
             payload.get('upRatio') or 0, payload.get('amount') or 0,
             max_board,
             json.dumps(pool.get('ladder') if pool_ok else [], ensure_ascii=False),
-            json.dumps(sectors[:5], ensure_ascii=False),
+            json.dumps(_industry_of_pool(pool), ensure_ascii=False),
             emotion, json.dumps(all_codes, ensure_ascii=False),
             zb_n or 0, br))
         c.execute('DELETE FROM zt_picks WHERE date=? AND user_id=?', (today, user_id))
@@ -1041,6 +1041,136 @@ def dragon_snapshot(user_id):
             'ladder': pool.get('ladder') or [],
             'board_source': board_source,
             'backfill': backfill}
+
+
+# ============================================================
+# 龙头战法 · 一屏概览（市场温度 / 行业热力 / 昨日涨停今日表现）
+# ------------------------------------------------------------
+# 参照同花顺"涨停聚焦"与雪球"每日市场简报"：按决策顺序排，
+# 先看温度、再看主线、再看梯队，最后才是个股。
+# ============================================================
+
+def _batch_quotes(codes):
+    """腾讯批量报价 → {6位代码: {price(元), pct(%), name}}。
+
+    东财 push2 在本网络下不可达，腾讯 qt.gtimg.cn 一直可用；
+    p[3] 是元、p[32] 是涨幅百分数——这里不再做单位换算，
+    上次把分当元那次教训够深刻了。
+    """
+    syms = []
+    for c in (codes or []):
+        c = str(c or '')
+        if c[:1] == '6': syms.append('sh' + c)
+        elif c[:1] in ('0', '3'): syms.append('sz' + c)
+    out = {}
+    for i in range(0, len(syms), 60):
+        part = syms[i:i + 60]
+        try:
+            req = urllib.request.Request(TENCENT_QUOTE % ','.join(part), headers={
+                'Referer': 'https://gu.qq.com/', 'User-Agent': 'Mozilla/5.0'})
+            with urllib.request.urlopen(req, timeout=8) as r:
+                text = r.read().decode('gbk', 'replace')
+        except Exception:
+            continue
+        for line in text.split(';'):
+            line = line.strip()
+            if not line.startswith('v_') or '="' not in line:
+                continue
+            p = line.split('="', 1)[1].rstrip('"').split('~')
+            if len(p) < 33:
+                continue
+            try:
+                out[p[2]] = {'name': p[1], 'price': _f(p[3]), 'pct': _f(p[32])}
+            except Exception:
+                continue
+    return out
+
+
+def _industry_of_pool(pool, limit=12):
+    """东财涨停池的 hybk 行业字段 → 行业热力。
+
+    腾讯快照只给"主板/创业板"两个上市板分类，做不出主线；
+    涨停池的 hybk 才是真实行业，这是合并两个模块的关键数据。
+    """
+    if not pool.get('ok'):
+        return []
+    ind = {}
+    for r in (pool.get('list') or []):
+        k = r.get('ind') or '其他'
+        a = ind.setdefault(k, {'name': k, 'lu': 0, 'fund': 0.0, 'codes': []})
+        a['lu'] += 1
+        a['fund'] += r.get('fund') or 0
+        a['codes'].append(r.get('code'))
+    out = [{'name': k, 'lu': v['lu'], 'fund': round(v['fund'], 2), 'codes': v['codes']}
+           for k, v in ind.items()]
+    out.sort(key=lambda x: (-x['lu'], -x['fund']))
+    return out[:limit]
+
+
+def _yesterday_lu_perf():
+    """雪球式情绪量化：昨天涨停的股票，今天平均涨了多少。
+
+    这是判断接力意愿最直接的指标——涨停家数只是"量"，
+    昨涨停今天的盈亏才是"质"。名单取自真实落库的 lu_codes，
+    行情取自腾讯批量报价；拿不到就明确返回 ok=False，不编数字。
+    """
+    today = time.strftime('%Y-%m-%d')
+    with db_conn() as c:
+        row = c.execute('''SELECT date, lu_codes FROM zt_daily
+            WHERE date < ? AND lu_codes IS NOT NULL AND lu_codes != '[]'
+            ORDER BY date DESC LIMIT 1''', (today,)).fetchone()
+    base = {'ok': False, 'date': None, 'count': 0, 'avg_pct': None,
+            'win_rate': None, 'limit_again': 0, 'down_n': 0, 'items': []}
+    if not row:
+        return base
+    try:
+        codes = [str(x) for x in (json.loads(row['lu_codes']) or []) if x][:100]
+    except Exception:
+        codes = []
+    if not codes:
+        return dict(base, date=row['date'])
+    quotes = _batch_quotes(codes)
+    pcts = [quotes[c]['pct'] for c in codes if c in quotes and quotes[c].get('pct') is not None]
+    if not pcts:
+        return dict(base, date=row['date'])
+    avg = sum(pcts) / len(pcts)
+    return {
+        'ok': True, 'date': row['date'], 'count': len(pcts),
+        'avg_pct': round(avg, 2),
+        'win_rate': round(len([p for p in pcts if p > 0]) * 100.0 / len(pcts), 1),
+        'limit_again': len([p for p in pcts if p >= 9.8]),
+        'down_n': len([p for p in pcts if p < 0]),
+        'items': [{'code': c, 'name': quotes[c].get('name', ''),
+                   'pct': quotes[c].get('pct')}
+                  for c in codes if c in quotes][:8],
+    }
+
+
+def dragon_overview():
+    """一屏概览，一次请求拿全：市场温度 + 行业热力 + 连板梯队 + 昨涨停表现。"""
+    payload = limitup_snapshot_payload()
+    pool = em_pool('zt')
+    zb = em_pool('zb')
+    dt = em_pool('dt')
+    lu_n = (pool.get('total') if pool.get('ok') else payload.get('limitUp')) or 0
+    ld_n = ((dt.get('total') or 0) if dt.get('ok') else (payload.get('limitDown') or 0)) or 0
+    zb_n = (zb.get('total') or 0) if zb.get('ok') else 0
+    return {
+        'ok': True,
+        'date': time.strftime('%Y-%m-%d'),
+        'at': payload.get('at'),
+        'market': {
+            'limit_up': lu_n, 'limit_down': ld_n,
+            'up_ratio': payload.get('upRatio') or 0,
+            'amount': payload.get('amount') or 0,
+            'dist': payload.get('dist') or {},
+            'broken': zb_n, 'broken_rate': zt_broken_rate(lu_n, zb_n),
+            'src': payload.get('src'),
+        },
+        'sectors': _industry_of_pool(pool),
+        'ladder': (pool.get('ladder') or []) if pool.get('ok') else [],
+        'yesterday': _yesterday_lu_perf(),
+    }
 
 
 def dragon_list(user_id, date=None, days=1):
