@@ -33,6 +33,8 @@ CASES = [
     ('stock/suggest', '/api/stock/suggest?q=600', lambda j: 'list' in j, True),
     ('stock/fflow', '/api/stock/fflow?secid=0.002242&n=30',
      lambda j: j.get('rc') == 0 and 'klines' in (j.get('data') or {}), True),
+    ('stock/ticks', '/api/stock/ticks?code=002242&sec=3&pages=4',
+     lambda j: j.get('ok') is True and len(j.get('bars') or []) > 0, True),
 ]
 
 

@@ -262,6 +262,39 @@ pageError 0；单测 17/17、冒烟 13/13
 D5 评分因此给到 100 分。已在页面说明里标注口径；若要与东财完全一致，
 需要另找稳定的历史资金流源。
 
+## Phase 3.7 已完成：秒级 K 线（腾讯逐笔聚合）
+用户要毫秒级 K 线。调研 GitHub 后选了**方案 A：免费能做到的最细粒度——3 秒柱**。
+
+**调研结论**（不要重复踩）：
+- GitHub `simonlin1212/a-stock-data`（12k stars，2026-11-27 仍更新）明确写：
+  腾讯逐笔 `tencent_ticks()` 是「约 3 秒一笔的分笔，**不是 Level-2 逐笔**」
+- 正确接口是 `https://stock.gtimg.cn/data/index.php?appn=detail&action=data&c=sz002242&p=0`
+  （之前测的 `web.ifzq.gtimg.cn/appstock/app/dealcount` 是错的域名）
+- 返回 `v_detail_data_sz002242=[页号,"序号/时间/价格/涨跌/量/额/方向|..."]`
+  每页 70 笔，活跃股全日约 69 页，时间只有 `HH:MM:SS`，间隔 3 秒
+- 东财 `klt` 最小 1 分钟；新浪/网易逐笔接口已废；腾讯 Ffund 控制器不存在
+- **毫秒级必须 Level-2 授权**（iTick 需 token、Tushare 5000 积分约 500 元/年、券商有资产门槛）
+
+**改动**：
+- `stock_proxy.py`：新增 `_tencent_tick_page` / `_tencent_tick_last_page`（二分找末页，缓存 60s）/
+  `_aggregate_ticks`（按 N 秒分桶 OHLC）/ `stock_ticks_payload`（sec ∈ 3/6/15/30，pages 默认 8）；
+  分页用 4 线程池并行拉取——串行 10 页要 3 秒以上，秒级刷新等不起
+- `server.py`：`/api/stock/ticks` 路由
+- `kline.js`：周期扩到 13 档，新增秒级组（3秒/6秒/15秒/30秒）；
+  秒级走独立 `fetchSecBars`，刷新间隔 5–15 秒；caption 标注「腾讯逐笔 · 非 Level-2」；
+  x 轴秒级只显示 HH:MM
+- `index.html`：kline.js v6
+- `tests/smoke_api.py`：+1 条秒级接口，14 → 15 项
+
+**实测**：
+- 后端 3 秒柱 442 根（448 笔逐笔）、15 秒柱 127 根；首次 1.88s（并行后），缓存命中 0s
+- 浏览器：3 秒柱/15 秒柱都正常渲染蜡烛+MA+成交量+MACD，caption 标注非 Level-2，
+  时间范围 14:36–15:27（含盘后定价段），无 pageError
+- 单测 17/17、冒烟 15/15
+
+**下一步若用户拿到 iTick/Tushare token**：只需新增一个 `fetchSecBars` 的数据源分支，
+周期表和渲染不用动；届时可以把粒度降到 100ms/500ms。
+
 ## 下一步（≤3 条）
 1. 决定云端同步时点（用户未答，默认验证稳后再上）
 2. 观察一段时间确认服务稳定

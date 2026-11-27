@@ -20,28 +20,36 @@
   var UP = '#ff4d6d', DOWN = '#00e5a0';
   var INK = '#e8edf7', INK2 = '#8493af', GRID = 'rgba(29,42,65,.65)';
   var MA_COLORS = ['#f5b942', '#5eead4', '#a78bfa', '#7dd3fc'];
-  /* klt 与东财一致：0 是分时（走 trends2，不是 klines），
-     1/5/15/30/60 分钟，101/102/103 日/周/月。 */
+  /* klt：0 分时走 trends2；负数 = 秒级柱（腾讯逐笔聚合，东财不支持）；
+     正数 1/5/15/30/60 分钟，101/102/103 日/周/月。 */
   var PERIODS = {
-    trend: 0, min1: 1, min5: 5, min15: 15, min30: 30, min60: 60,
+    trend: 0,
+    sec3: -3, sec6: -6, sec15: -15, sec30: -30,
+    min1: 1, min5: 5, min15: 15, min30: 30, min60: 60,
     day: 101, week: 102, month: 103
   };
   var PERIOD_LABEL = {
-    trend: '分时', min1: '1分', min5: '5分', min15: '15分', min30: '30分', min60: '60分',
+    trend: '分时',
+    sec3: '3秒', sec6: '6秒', sec15: '15秒', sec30: '30秒',
+    min1: '1分', min5: '5分', min15: '15分', min30: '30分', min60: '60分',
     day: '日K', week: '周K', month: '月K'
   };
   var PERIOD_GROUPS = [
     ['trend'],
+    ['sec3', 'sec6', 'sec15', 'sec30'],
     ['min1', 'min5', 'min15', 'min30', 'min60'],
     ['day', 'week', 'month']
   ];
   var SUB_LABEL = { macd: 'MACD', kdj: 'KDJ', rsi: 'RSI' };
   function isTrend(p) { return p === 'trend'; }
+  function isSec(p) { return p.indexOf('sec') === 0; }
 
   /* 实时刷新：分时最灵敏，分钟线次之，日/周/月只需要盯着"当日那根"变化。
      非交易时段不轮询，免得后台一直请求无效数据。 */
   var REALTIME_MS = {
-    trend: 15000, min1: 15000, min5: 30000, min15: 60000,
+    trend: 15000,
+    sec3: 5000, sec6: 5000, sec15: 10000, sec30: 15000,
+    min1: 15000, min5: 30000, min15: 60000,
     min30: 60000, min60: 60000, day: 60000, week: 60000, month: 60000
   };
   function inTradingHours() {
@@ -96,7 +104,40 @@
     });
   }
 
+  /* 秒级柱走腾讯逐笔聚合接口（东财 klt 最小只有 1 分钟）。
+     后端缓存 5 秒，所以这里也用 5 秒 TTL，force 时加 nonce 绕过。 */
+  function fetchSecBars(code, period, force) {
+    var sec = Math.abs(PERIODS[period]) || 3;
+    var key = code + '|' + period + '|sec';
+    var hit = CACHE[key];
+    if (hit && !force && Date.now() - hit.at < 5000) return Promise.resolve(hit.data);
+    var u = '/api/stock/ticks?code=' + encodeURIComponent(code) +
+      '&sec=' + sec + '&pages=8' + (force ? '&_=' + Date.now() : '');
+    return fetch(u, { cache: 'no-store' })
+      .then(function (r) {
+        return r.json().then(function (j) {
+          if (!r.ok) throw new Error((j && j.error) || ('秒级接口 HTTP ' + r.status));
+          return j;
+        });
+      })
+      .then(function (j) {
+        var bars = (j && j.bars) || [];
+        if (!bars.length) throw new Error('逐笔数据为空（非交易时段或该股停牌）');
+        var data = bars.map(function (b) {
+          return { d: b.t, o: b.o, c: b.c, h: b.h, l: b.l,
+                   v: b.v, amt: b.amt, pct: 0, chg: 0, turn: 0,
+                   sec: true, n: b.n };
+        });
+        CACHE[key] = { at: Date.now(), data: data };
+        return data;
+      }, function (e) {
+        if (e && e.name === 'TypeError') throw new Error('秒级接口返回异常，请稍后重试');
+        throw e;
+      });
+  }
+
   function fetchData(code, period, days, force) {
+    if (isSec(period)) return fetchSecBars(code, period, force);
     var sid = secidOf(code);
     if (!sid) return Promise.reject(new Error('暂不支持该代码（仅沪深 A 股 6 位代码）'));
     var klt = PERIODS[period] || PERIODS.day;
@@ -361,7 +402,10 @@
         {
           type: 'category', data: dates, gridIndex: 2, boundaryGap: true,
           axisLine: { lineStyle: { color: '#1d2a41' } }, axisTick: { show: false },
-          axisLabel: { color: INK2, fontSize: compact ? 9 : 10 }, splitLine: { show: false }
+          axisLabel: {
+            color: INK2, fontSize: compact ? 9 : 10,
+            formatter: function (v) { return isSec(inst.period) ? String(v).slice(0, 5) : v; }
+          }, splitLine: { show: false }
         }
       ],
       yAxis: [
@@ -651,6 +695,10 @@
       if (isTrend(inst.period)) {
         return '分时' + (inst.data && inst.data.pre ? ' · 昨收 ' + fmt(inst.data.pre, 2) : '') +
           (inst.data && inst.data.src === 'tencent' ? ' · 腾讯源' : '');
+      }
+      if (isSec(inst.period)) {
+        return '腾讯逐笔 · ' + PERIOD_LABEL[inst.period] + '柱 · 近 ' +
+          ((inst.data && inst.data.length) || 0) + ' 根 · 非 Level-2';
       }
       return '前复权 · ' + PERIOD_LABEL[inst.period] +
         ' · 近 ' + ((inst.data && inst.data.length) || 0) + ' 根';

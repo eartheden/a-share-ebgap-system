@@ -439,6 +439,160 @@ def stock_proxy_payload(qs):
     return body, 200
 
 
+# ============================================================
+# 秒级 K 线：腾讯当日逐笔 → N 秒 OHLC
+# ------------------------------------------------------------
+# 腾讯逐笔每页 70 笔、约 3 秒一笔（Level-1 快照，不是 Level-2 毫秒逐笔），
+# 单只活跃股全日约 69 页。接口给的是 HH:MM:SS，所以最细只能做到 3 秒柱。
+# 盘中只看最近几页，用二分找最后一页，避免每次从头翻 69 页。
+# ============================================================
+_TICK_URL = 'https://stock.gtimg.cn/data/index.php'
+_tick_cache = {}       # (sym, sec, pages) -> (ts, payload)
+_tick_last = {}        # sym -> (ts, last_page)
+
+
+def _tencent_tick_page(sym, page):
+    """取第 page 页逐笔；翻过末页时腾讯返回空内容 → None。"""
+    url = '%s?appn=detail&action=data&c=%s&p=%d' % (_TICK_URL, sym, page)
+    req = urllib.request.Request(url, headers={
+        'Referer': 'https://gu.qq.com/',
+        'User-Agent': ('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) '
+                       'AppleWebKit/537.36 Chrome/120 Safari/537.36'),
+    })
+    with urllib.request.urlopen(req, timeout=6) as r:
+        txt = r.read().decode('gbk', 'replace').strip()
+    if not txt:
+        return None
+    m = re.fullmatch(r'v_detail_data_%s=\[(\d+),"([^"]*)"\];?' % re.escape(sym), txt)
+    if not m or int(m.group(1)) != page or not m.group(2):
+        return None
+    rows = []
+    for item in m.group(2).split('|'):
+        p = item.split('/')
+        if len(p) < 7:
+            continue
+        try:
+            rows.append({
+                'seq': int(p[0]), 'time': p[1], 'price': float(p[2]),
+                'change': float(p[3]), 'vol': float(p[4]),
+                'amt': float(p[5]), 'side': p[6],
+            })
+        except (TypeError, ValueError):
+            continue
+    return rows or None
+
+
+def _tencent_tick_last_page(sym):
+    """二分找最后一页有数据的页码。结果缓存 20 秒（盘中会缓慢增长）。"""
+    hit = _tick_last.get(sym)
+    if hit and time.time() - hit[0] < 60:
+        return hit[1]
+    lo, hi = 0, 300
+    try:
+        while lo < hi:
+            mid = (lo + hi + 1) // 2
+            if _tencent_tick_page(sym, mid):
+                lo = mid
+            else:
+                hi = mid - 1
+    except Exception:
+        return -1
+    if lo < 0 or not _tencent_tick_page(sym, lo):
+        return -1
+    _tick_last[sym] = (time.time(), lo)
+    return lo
+
+
+def _aggregate_ticks(rows, sec):
+    """按 N 秒分桶聚合成 OHLC 柱。"""
+    bars = {}
+    for r in rows:
+        try:
+            h, m, s = [int(x) for x in r['time'].split(':')]
+        except Exception:
+            continue
+        t = h * 3600 + m * 60 + s
+        key = (t // sec) * sec
+        p = r['price']
+        b = bars.get(key)
+        if b is None:
+            bars[key] = {'t': key, 'o': p, 'h': p, 'l': p, 'c': p,
+                         'v': r['vol'], 'a': r['amt'], 'n': 1}
+        else:
+            b['h'] = max(b['h'], p)
+            b['l'] = min(b['l'], p)
+            b['c'] = p
+            b['v'] += r['vol']
+            b['a'] += r['amt']
+            b['n'] += 1
+    out = []
+    for key in sorted(bars):
+        b = bars[key]
+        h, rem = divmod(key, 3600)
+        m, s = divmod(rem, 60)
+        out.append({
+            't': '%02d:%02d:%02d' % (h, m, s),
+            'o': round(b['o'], 3), 'h': round(b['h'], 3),
+            'l': round(b['l'], 3), 'c': round(b['c'], 3),
+            'v': int(b['v']), 'amt': round(b['a'], 2), 'n': b['n'],
+        })
+    return out
+
+
+def stock_ticks_payload(qs):
+    """秒级 K 线：sec ∈ {3,6,15,30}，pages = 拉取最近几页（每页 70 笔）。"""
+    params = urllib.parse.parse_qs(qs or '')
+    code = re.sub(r'\D', '', (params.get('code') or [''])[0])
+    if len(code) != 6:
+        return {'ok': False, 'error': '缺少 6 位股票代码'}, 400
+    sym = ('sh' if code[0] == '6' else 'sz') + code
+    try:
+        sec = int((params.get('sec') or ['3'])[0])
+    except (TypeError, ValueError):
+        sec = 3
+    if sec not in (3, 6, 15, 30):
+        sec = 3
+    try:
+        pages = min(20, max(2, int((params.get('pages') or ['8'])[0])))
+    except (TypeError, ValueError):
+        pages = 8
+
+    key = (sym, sec, pages)
+    hit = _tick_cache.get(key)
+    if hit and time.time() - hit[0] < 5:
+        return hit[1], 200
+
+    last = _tencent_tick_last_page(sym)
+    if last < 0:
+        return {'ok': False, 'error': '腾讯逐笔暂无数据（非交易时段或该股停牌）'}, 502
+    start = max(0, last - pages + 1)
+    rows = []
+    # 并行拉页：串行 10 页要 3 秒以上，3 秒级刷新根本等不起。
+    # map 保序，返回后按原页码拼接，不会把逐笔时间打乱。
+    import concurrent.futures
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as ex:
+        try:
+            chunks = list(ex.map(lambda pg: _tencent_tick_page(sym, pg),
+                                 range(start, last + 1)))
+        except Exception as e:  # noqa: BLE001
+            return {'ok': False, 'error': '逐笔分页失败：%s' % e}, 502
+    for chunk in chunks:
+        if chunk:
+            rows.extend(chunk)
+    if not rows:
+        return {'ok': False, 'error': '逐笔数据为空'}, 502
+    payload = {
+        'ok': True, 'code': code, 'src': 'tencent', 'sec': sec,
+        'count': len(rows), 'last_page': last,
+        'range': [rows[0]['time'], rows[-1]['time']],
+        'bars': _aggregate_ticks(rows, sec),
+    }
+    _tick_cache[key] = (time.time(), payload)
+    if len(_tick_cache) > 120:
+        _tick_cache.clear()
+    return payload, 200
+
+
 def stock_fflow_payload(qs):
     """个股资金流历史 → 东财 fflow/daykline 的 klines 结构。
 
