@@ -593,6 +593,169 @@ def stock_ticks_payload(qs):
     return payload, 200
 
 
+# ============================================================
+# 逐笔意图：买卖单量能分档 + Delta + 主力行为推断
+# ------------------------------------------------------------
+# 参考 order-flow 的通行做法：Delta = 主动买入额 − 主动卖出额，
+# 再与价格方向对照区分「推进 / 吸收 / 背离 / 衰竭」。
+# A 股 Level-1 逐笔只有 B/S/M 方向和成交金额，没有 Level-2 挂单簿，
+# 所以做不了 footprint / sweep；结论一律标"推断"，不当成事实。
+# ============================================================
+_TIER_DEF = [
+    ('超大单', 1e6, float('inf')),
+    ('大单', 2e5, 1e6),
+    ('中单', 5e4, 2e5),
+    ('小单', 0, 5e4),
+]
+_intent_cache = {}     # (sym, pages) -> (ts, payload)
+
+
+def _analyze_intent(rows):
+    """从逐笔记录算分档量能、Delta 序列和行为信号。"""
+    tiers = {}
+    for name, lo, hi in _TIER_DEF:
+        tiers[name] = {'name': name, 'buy': 0.0, 'sell': 0.0,
+                       'buy_n': 0, 'sell_n': 0, 'net': 0.0}
+    buy_total = sell_total = 0.0
+    biggest = {'buy': None, 'sell': None}
+    for r in rows:
+        amt = r.get('amt') or 0
+        side = r.get('side')
+        if side not in ('B', 'S'):
+            continue
+        for name, lo, hi in _TIER_DEF:
+            if lo <= amt < hi:
+                t = tiers[name]
+                if side == 'B':
+                    t['buy'] += amt; t['buy_n'] += 1
+                    buy_total += amt
+                    if biggest['buy'] is None or amt > biggest['buy']['amt']:
+                        biggest['buy'] = {'time': r['time'], 'price': r['price'],
+                                          'amt': round(amt, 2), 'vol': r['vol']}
+                else:
+                    t['sell'] += amt; t['sell_n'] += 1
+                    sell_total += amt
+                    if biggest['sell'] is None or amt > biggest['sell']['amt']:
+                        biggest['sell'] = {'time': r['time'], 'price': r['price'],
+                                           'amt': round(amt, 2), 'vol': r['vol']}
+                break
+
+    for t in tiers.values():
+        t['buy'] = round(t['buy'], 2)
+        t['sell'] = round(t['sell'], 2)
+        t['net'] = round(t['buy'] - t['sell'], 2)
+
+    # 按分钟聚合 Delta 与价格变化（逐笔时间精度只有秒，分钟桶足够看形态）
+    by_min = {}
+    for r in rows:
+        key = str(r.get('time') or '')[:5]
+        if len(key) != 5:
+            continue
+        d = by_min.setdefault(key, {'buy': 0.0, 'sell': 0.0,
+                                    'first': r['price'], 'last': r['price'], 'n': 0})
+        if r.get('side') == 'B':
+            d['buy'] += r.get('amt') or 0
+        elif r.get('side') == 'S':
+            d['sell'] += r.get('amt') or 0
+        d['last'] = r['price']
+        d['n'] += 1
+
+    cum = 0.0
+    series = []
+    for t in sorted(by_min):
+        d = by_min[t]
+        delta = d['buy'] - d['sell']
+        cum += delta
+        pct = (d['last'] / d['first'] - 1) * 100 if d['first'] else 0
+        series.append({'t': t, 'delta': round(delta, 2), 'cum': round(cum, 2),
+                       'pct': round(pct, 2), 'n': d['n']})
+
+    # 行为信号：价量同向=推进，价量背离=吸收/出货
+    avg_abs = sum(abs(x['delta']) for x in series) / max(1, len(series))
+    threshold = max(5e4, avg_abs * 0.6)     # 低于此量级的噪声不算信号
+    signals = []
+    for x in series[-30:]:
+        if abs(x['delta']) < threshold:
+            continue
+        if x['pct'] >= 0.25 and x['delta'] > 0:
+            kind, label = 'initiative_buy', '主动买入推进'
+        elif x['pct'] >= 0.25 and x['delta'] < 0:
+            kind, label = 'distribution', '上涨中卖出·拉高出货嫌疑'
+        elif x['pct'] <= -0.25 and x['delta'] > 0:
+            kind, label = 'absorption_buy', '下跌中买入·低位吸筹'
+        elif x['pct'] <= -0.25 and x['delta'] < 0:
+            kind, label = 'initiative_sell', '主动卖出打压'
+        else:
+            kind, label = 'stalemate', '大单僵持'
+        signals.append({'t': x['t'], 'kind': kind, 'label': label,
+                        'delta': x['delta'], 'pct': x['pct']})
+
+    net = buy_total - sell_total
+    if net > 0 and buy_total > sell_total * 1.2:
+        conclusion = '主动买盘占优'
+    elif net < 0 and sell_total > buy_total * 1.2:
+        conclusion = '主动卖盘占优'
+    else:
+        conclusion = '买卖力量接近'
+    # 大单（超大+大）方向比总量更能代表主力
+    big_buy = tiers['超大单']['buy'] + tiers['大单']['buy']
+    big_sell = tiers['超大单']['sell'] + tiers['大单']['sell']
+    if big_buy > big_sell * 1.5 and big_buy > 1e6:
+        conclusion += ' · 大单偏向买入'
+    elif big_sell > big_buy * 1.5 and big_sell > 1e6:
+        conclusion += ' · 大单偏向卖出'
+
+    return {
+        'tiers': list(tiers.values()),
+        'buy_total': round(buy_total, 2), 'sell_total': round(sell_total, 2),
+        'net': round(net, 2), 'conclusion': conclusion,
+        'big_buy': round(big_buy, 2), 'big_sell': round(big_sell, 2),
+        'biggest': biggest, 'series': series, 'signals': signals,
+    }
+
+
+def stock_intent_payload(qs):
+    """逐笔意图分析，默认取最近 30 页（约 2100 笔 / 1 小时）。"""
+    params = urllib.parse.parse_qs(qs or '')
+    code = re.sub(r'\D', '', (params.get('code') or [''])[0])
+    if len(code) != 6:
+        return {'ok': False, 'error': '缺少 6 位股票代码'}, 400
+    sym = ('sh' if code[0] == '6' else 'sz') + code
+    try:
+        pages = min(40, max(10, int((params.get('pages') or ['30'])[0])))
+    except (TypeError, ValueError):
+        pages = 30
+    key = (sym, pages)
+    hit = _intent_cache.get(key)
+    if hit and time.time() - hit[0] < 30:
+        return hit[1], 200
+
+    last = _tencent_tick_last_page(sym)
+    if last < 0:
+        return {'ok': False, 'error': '腾讯逐笔暂无数据（非交易时段或该股停牌）'}, 502
+    start = max(0, last - pages + 1)
+    import concurrent.futures
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as ex:
+        try:
+            chunks = list(ex.map(lambda pg: _tencent_tick_page(sym, pg),
+                                 range(start, last + 1)))
+        except Exception as e:  # noqa: BLE001
+            return {'ok': False, 'error': '逐笔分页失败：%s' % e}, 502
+    rows = [r for chunk in chunks if chunk for r in chunk]
+    if not rows:
+        return {'ok': False, 'error': '逐笔数据为空'}, 502
+
+    payload = {
+        'ok': True, 'code': code, 'src': 'tencent',
+        'count': len(rows), 'range': [rows[0]['time'], rows[-1]['time']],
+        **_analyze_intent(rows),
+    }
+    _intent_cache[key] = (time.time(), payload)
+    if len(_intent_cache) > 40:
+        _intent_cache.clear()
+    return payload, 200
+
+
 def stock_fflow_payload(qs):
     """个股资金流历史 → 东财 fflow/daykline 的 klines 结构。
 

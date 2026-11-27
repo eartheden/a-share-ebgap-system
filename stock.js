@@ -1199,10 +1199,17 @@
       '<p class="red"><b>本页不构成投资建议。</b>任何买卖决策请自行核验最新公告、业绩预告、行业数据，并结合自身风险承受能力。</p>' +
       '</div>';
 
+    var intentCard =
+      '<div class="card sa-panel sa-intent-card">' +
+      '<div class="card-h"><h2>逐笔意图</h2><span class="hint">买入单 / 卖出单 · 主力方向推断</span></div>' +
+      '<div id="sa-intent" class="sa-intent"><p class="sa-muted">正在分析逐笔方向…</p></div>' +
+      '</div>';
+
     return head + fundId + decisionCard + dimCard +
       '<div class="sa-grid2">' + valCard + finCard + '</div>' +
       '<div class="sa-grid2">' + growCard + techCard + '</div>' +
       '<div class="sa-grid2">' + fundCard + riskCard + '</div>' +
+      intentCard +
       priceCard + prosCons + klineCard + finTable + fundFull + note;
   }
 
@@ -1505,6 +1512,101 @@
     if (el) el.hidden = true;
   }
 
+  /* 逐笔意图：主动买卖 Delta + 大单量能分档。异步加载，不拖慢六维评分。 */
+  function loadIntent(code) {
+    var host = document.getElementById('sa-intent');
+    if (!host || host.dataset.loading) return;
+    host.dataset.loading = '1';
+    fetch('/api/stock/intent?code=' + encodeURIComponent(code) + '&pages=20', { cache: 'no-store' })
+      .then(function (r) {
+        return r.json().then(function (j) {
+          if (!r.ok) throw new Error((j && j.error) || ('HTTP ' + r.status));
+          return j;
+        });
+      })
+      .then(function (j) {
+        host.dataset.loading = '';
+        paintIntent(host, j);
+      })
+      .catch(function (e) {
+        host.dataset.loading = '';
+        host.innerHTML = '<p class="sa-muted">逐笔分析不可用：' + esc((e && e.message) || '未知错误') + '</p>';
+      });
+  }
+
+  function paintIntent(host, j) {
+    var tiers = j.tiers || [];
+    var net = j.net || 0;
+    var cls = net > 0 ? 'up' : (net < 0 ? 'dn' : '');
+    var rows = tiers.map(function (t) {
+      var n = t.net || 0;
+      return '<tr><td>' + esc(t.name) + '</td>' +
+        '<td class="up">' + yi(t.buy) + '</td>' +
+        '<td class="dn">' + yi(t.sell) + '</td>' +
+        '<td class="' + (n > 0 ? 'up' : n < 0 ? 'dn' : '') + '">' + (n > 0 ? '+' : '') + yi(n) + '</td>' +
+        '<td>' + t.buy_n + ' / ' + t.sell_n + '</td></tr>';
+    }).join('');
+
+    var signals = (j.signals || []).slice(-6).reverse();
+    var sigHtml = signals.length ? signals.map(function (s) {
+      var kls = /buy|吸收/.test(s.kind || '') ? 'buy' : 'sell';
+      return '<span class="si-sig ' + kls + '" title="Delta ' + yi(s.delta) +
+        ' · 价格 ' + sgn(s.pct, 2) + '%">' + s.t + ' · ' + esc(s.label) + '</span>';
+    }).join('') : '<span class="sa-muted">近 30 分钟没有显著单侧信号</span>';
+
+    var big = j.biggest || {};
+    host.innerHTML =
+      '<div class="si-concl ' + cls + '">' + esc(j.conclusion || '—') +
+      '<small>净额 ' + (net > 0 ? '+' : '') + yi(net) + ' · 样本 ' + (j.count || 0) +
+      ' 笔 · ' + esc((j.range || []).join(' – ')) + '</small></div>' +
+      '<div class="si-sum">' +
+      '<span>主动买入 <b class="up">' + yi(j.buy_total) + '</b></span>' +
+      '<span>主动卖出 <b class="dn">' + yi(j.sell_total) + '</b></span>' +
+      '<span>大单买 / 卖 <b>' + yi(j.big_buy) + ' / ' + yi(j.big_sell) + '</b></span>' +
+      '</div>' +
+      '<table class="si-table"><thead><tr><th>档位</th><th>主动买入</th><th>主动卖出</th>' +
+      '<th>净额</th><th>买 / 卖笔数</th></tr></thead><tbody>' + rows + '</tbody></table>' +
+      '<div class="si-delta" id="si-delta"></div>' +
+      '<div class="si-sigs"><b>行为信号</b><div>' + sigHtml + '</div></div>' +
+      '<div class="si-big">' +
+      '<span>最大主动买单 <b>' + (big.buy ? big.buy.time + ' · ' + f2(big.buy.price) + ' · ' + yi(big.buy.amt) : '—') + '</b></span>' +
+      '<span>最大主动卖单 <b>' + (big.sell ? big.sell.time + ' · ' + f2(big.sell.price) + ' · ' + yi(big.sell.amt) : '—') + '</b></span>' +
+      '</div>' +
+      '<p class="si-note">数据源：腾讯当日逐笔（约 3 秒一笔，只有主动买卖方向 B/S/M），' +
+      '不是 Level-2 席位数据；「主力意图」由价量关系推断，仅作参考。</p>';
+
+    var dom = document.getElementById('si-delta');
+    if (dom && window.echarts) {
+      var inst = echarts.getInstanceByDom(dom) || echarts.init(dom);
+      var seg = (j.series || []).slice(-60);
+      inst.setOption({
+        grid: { left: 8, right: 8, top: 22, bottom: 4, containLabel: true },
+        tooltip: { trigger: 'axis' },
+        legend: { data: ['分钟 Delta', '累计 Delta'], right: 0, top: 0,
+                  textStyle: { color: '#8493af', fontSize: 9 } },
+        xAxis: {
+          type: 'category', data: seg.map(function (x) { return x.t; }),
+          axisLine: { lineStyle: { color: '#23324e' } }, axisTick: { show: false },
+          axisLabel: { color: '#8493af', fontSize: 9, interval: 9 }
+        },
+        yAxis: [
+          { type: 'value', axisLine: { show: false }, splitLine: { lineStyle: { color: 'rgba(29,42,65,.65)' } },
+            axisLabel: { color: '#8493af', fontSize: 9, formatter: yi } },
+          { type: 'value', axisLine: { show: false }, splitLine: { show: false },
+            axisLabel: { color: '#8493af', fontSize: 9, formatter: yi } }
+        ],
+        series: [
+          { name: '分钟 Delta', type: 'bar', data: seg.map(function (x) {
+              return { value: x.delta, itemStyle: { color: x.delta >= 0 ? '#ff6b81' : '#00e5a0' } };
+            }) },
+          { name: '累计 Delta', type: 'line', yAxisIndex: 1,
+            data: seg.map(function (x) { return x.cum; }),
+            showSymbol: false, smooth: true, lineStyle: { color: '#7dd3fc', width: 1.5 } }
+        ]
+      }, true);
+    }
+  }
+
   // 渲染量化结果，并异步挂载基本面档案。
   // 抽成同一入口，保证「直接分析」与「切回页面重绘 LAST」两条路径行为一致。
   function paint(A, code) {
@@ -1515,6 +1617,7 @@
     if (window.EB_FUND && typeof window.EB_FUND.load === 'function') {
       window.EB_FUND.load(code || A.quote.code, A);
     }
+    loadIntent(code || A.quote.code);
   }
 
   function runCode(code) {

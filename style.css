@@ -1332,3 +1332,27 @@ main{width:min(100%,1600px);max-width:1600px;margin:0 auto;padding:28px clamp(18
 
 .pk-tune-lab{font-size:11px;color:var(--ink3);margin-right:2px}
 .pk-tune-regime{margin-top:-6px}
+
+/* 逐笔意图：买卖单量能与主力方向推断 */
+.sa-intent{margin-top:2px}
+.si-concl{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;padding:9px 12px;border-radius:7px;background:rgba(56,189,248,.08);font-size:13px;font-weight:600;color:var(--ink)}
+.si-concl small{margin-left:auto;font-size:10.5px;font-weight:400;color:var(--ink3)}
+.si-sum{display:flex;flex-wrap:wrap;gap:8px 20px;margin:10px 0;font-size:11.5px;color:var(--ink3)}
+.si-sum b{font-weight:600;color:var(--ink)}
+.si-table{width:100%;border-collapse:collapse;font-size:11.5px;margin-bottom:10px}
+.si-table th{text-align:right;padding:6px 8px;color:var(--ink3);font-weight:400;font-size:10.5px;border-bottom:1px solid var(--line)}
+.si-table th:first-child,.si-table td:first-child{text-align:left}
+.si-table td{text-align:right;padding:6px 8px;border-bottom:1px solid var(--line2);color:var(--ink2);font-variant-numeric:tabular-nums}
+.si-delta{height:130px;margin:8px 0 10px}
+.si-sigs{margin:8px 0}
+.si-sigs>b{font-size:11px;color:var(--ink3);font-weight:500}
+.si-sigs>div{display:flex;flex-wrap:wrap;gap:5px;margin-top:6px}
+.si-sig{display:inline-block;padding:3px 7px;border-radius:4px;font-size:10px}
+.si-sig.buy{background:rgba(255,107,129,.12);color:#ff6b81}
+.si-sig.sell{background:rgba(0,229,160,.10);color:#00e5a0}
+.si-big{display:flex;flex-wrap:wrap;gap:8px 20px;font-size:10.5px;color:var(--ink3);margin:8px 0}
+.si-big b{font-weight:500;color:var(--ink2)}
+.si-note{margin:8px 0 0;font-size:10px;line-height:1.6;color:var(--ink3)}
+.si-concl.up,.si-sum .up,.si-table .up{color:#ff6b81}
+.si-concl.dn,.si-sum .dn,.si-table .dn{color:#00e5a0}
+@media(max-width:760px){.si-concl small{margin-left:0;width:100%}}
