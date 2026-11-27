@@ -459,8 +459,19 @@ def _tencent_tick_page(sym, page):
         'User-Agent': ('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) '
                        'AppleWebKit/537.36 Chrome/120 Safari/537.36'),
     })
-    with urllib.request.urlopen(req, timeout=6) as r:
-        txt = r.read().decode('gbk', 'replace').strip()
+    # 腾讯偶发连接抖动（冒烟测试里遇到过一次 502），短重试两次再放弃
+    txt = ''
+    last_err = None
+    for attempt in range(3):
+        try:
+            with urllib.request.urlopen(req, timeout=6) as r:
+                txt = r.read().decode('gbk', 'replace').strip()
+            break
+        except Exception as e:  # noqa: BLE001
+            last_err = e
+            time.sleep(0.12 * (attempt + 1))
+    else:
+        raise last_err if last_err else RuntimeError('逐笔分页读取失败')
     if not txt:
         return None
     m = re.fullmatch(r'v_detail_data_%s=\[(\d+),"([^"]*)"\];?' % re.escape(sym), txt)
@@ -712,6 +723,76 @@ def _analyze_intent(rows):
         'big_buy': round(big_buy, 2), 'big_sell': round(big_sell, 2),
         'biggest': biggest, 'series': series, 'signals': signals,
     }
+
+
+def _tencent_prev_close(sym):
+    """腾讯快照取昨收（p[4]），分时图的对称轴。"""
+    try:
+        req = urllib.request.Request('https://qt.gtimg.cn/q=' + sym, headers={
+            'Referer': 'https://gu.qq.com/', 'User-Agent': 'Mozilla/5.0'})
+        with urllib.request.urlopen(req, timeout=6) as r:
+            text = r.read().decode('gbk', 'replace')
+        m = re.search(r'v_%s="([^"]*)"' % re.escape(sym), text)
+        if m:
+            p = m.group(1).split('~')
+            if len(p) > 4:
+                return float(p[4])
+    except Exception:
+        pass
+    return 0.0
+
+
+_timeline_cache = {}   # sym -> (ts, payload)
+
+
+def stock_timeline_payload(qs):
+    """当日秒级分时：腾讯逐笔全量 → 价格/均价/累计量点序列。
+
+    东财 trends2 只有 1 分钟粒度，换成逐笔后约 3 秒一个点。
+    首次要翻全日约 69 页（4 线程并行），结果缓存 30 秒。
+    """
+    params = urllib.parse.parse_qs(qs or '')
+    code = re.sub(r'\D', '', (params.get('code') or [''])[0])
+    if len(code) != 6:
+        return {'ok': False, 'error': '缺少 6 位股票代码'}, 400
+    sym = ('sh' if code[0] == '6' else 'sz') + code
+    hit = _timeline_cache.get(sym)
+    if hit and time.time() - hit[0] < 30:
+        return hit[1], 200
+
+    last = _tencent_tick_last_page(sym)
+    if last < 0:
+        return {'ok': False, 'error': '腾讯逐笔暂无数据（非交易时段或该股停牌）'}, 502
+    import concurrent.futures
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as ex:
+        try:
+            chunks = list(ex.map(lambda pg: _tencent_tick_page(sym, pg), range(0, last + 1)))
+        except Exception as e:  # noqa: BLE001
+            return {'ok': False, 'error': '逐笔分页失败：%s' % e}, 502
+    rows = [r for chunk in chunks if chunk for r in chunk]
+    if not rows:
+        return {'ok': False, 'error': '逐笔数据为空'}, 502
+
+    pre = _tencent_prev_close(sym)
+    pts = []
+    cum_vol = 0.0       # 股（腾讯 vol 是手，×100）
+    cum_amt = 0.0       # 元
+    for r in rows:
+        cum_vol += (r.get('vol') or 0) * 100
+        cum_amt += (r.get('amt') or 0)
+        avg = cum_amt / cum_vol if cum_vol > 0 else r['price']
+        pts.append({
+            't': r['time'], 'p': round(r['price'], 3),
+            'v': int(r.get('vol') or 0), 'a': round(r.get('amt') or 0, 2),
+            'avg': round(avg, 3), 'side': r.get('side', ''),
+        })
+    payload = {
+        'ok': True, 'code': code, 'src': 'tencent', 'pre': round(pre, 3),
+        'date': time.strftime('%Y-%m-%d'), 'n': len(pts),
+        'range': [pts[0]['t'], pts[-1]['t']], 'points': pts,
+    }
+    _timeline_cache[sym] = (time.time(), payload)
+    return payload, 200
 
 
 def stock_intent_payload(qs):

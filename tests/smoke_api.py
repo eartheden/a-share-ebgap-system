@@ -37,6 +37,8 @@ CASES = [
      lambda j: j.get('ok') is True and len(j.get('bars') or []) > 0, True),
     ('stock/intent', '/api/stock/intent?code=002242&pages=10',
      lambda j: j.get('ok') is True and 'tiers' in j and 'series' in j, True),
+    ('stock/timeline', '/api/stock/timeline?code=002242',
+     lambda j: j.get('ok') is True and len(j.get('points') or []) > 100, True),
 ]
 
 

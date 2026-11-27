@@ -296,6 +296,10 @@ class Handler(SimpleHTTPRequestHandler):
             qs = urllib.parse.urlparse(self.path).query
             body, code = stock_proxy_payload(qs)
             return self._json(body, code)
+        if self.path.startswith('/api/stock/timeline'):
+            qs = urllib.parse.urlparse(self.path).query
+            body, code = stock_timeline_payload(qs)
+            return self._json(body, code)
         if self.path.startswith('/api/stock/intent'):
             qs = urllib.parse.urlparse(self.path).query
             body, code = stock_intent_payload(qs)

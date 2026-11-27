@@ -166,23 +166,16 @@
       });
   }
 
-  /* 分时：东财 trends2，代理层在东财不可达时用腾讯 minute/query 兜底。
-     返回 {pre, list:[{t,p,v,amt,avg}], src}，与 K 线的数组结构不同，
-     所以渲染也走独立的 buildTrendOption——蜡烛图套在分时上没有意义。 */
+  /* 分时：改用腾讯逐笔驱动，约 3 秒一个点（东财 trends2 只有 1 分钟）。
+     返回 {pre, list:[{t,p,v,amt,avg,side}], src, n}，结构与 K 线数组不同，
+     渲染走独立的 buildTrendOption——蜡烛图套在分时上没有意义。 */
   function fetchTrend(code, days, force) {
-    var sid = secidOf(code);
-    if (!sid) return Promise.reject(new Error('暂不支持该代码（仅沪深 A 股 6 位代码）'));
-    var ndays = Math.max(1, Math.min(5, Number(days) || 1));
-    var key = code + '|trend|' + ndays;
+    var key = code + '|trend|sec';
     var hit = CACHE[key];
-    if (hit && !force && Date.now() - hit.at < TTL) return Promise.resolve(hit.data);
-    var u = 'https://push2his.eastmoney.com/api/qt/stock/trends2/get?secid=' + sid +
-      '&fields1=f1,f2,f3,f4,f5,f6,f7,f8&fields2=f51,f52,f53,f54,f55,f56,f57,f58' +
-      '&iscr=0&ndays=' + ndays +
-      /* 后端代理按完整 URL 缓存 30 秒，比分时刷新间隔还长；
-         nonce 让每次实时拉取都是新 key，否则拿到的是 30 秒前的 old 数据。 */
+    if (hit && !force && Date.now() - hit.at < 30000) return Promise.resolve(hit.data);
+    var u = '/api/stock/timeline?code=' + encodeURIComponent(code) +
       (force ? '&_=' + Date.now() : '');
-    return fetch('/api/stock/em?u=' + encodeURIComponent(u), { cache: 'no-store' })
+    return fetch(u, { cache: 'no-store' })
       .then(function (r) {
         return r.json().then(function (j) {
           if (!r.ok) throw new Error((j && j.error) || ('分时接口 HTTP ' + r.status));
@@ -190,14 +183,11 @@
         });
       })
       .then(function (j) {
-        var d = (j && j.data) || {};
-        var pre = Number(d.preClose || d.prePrice || 0);
-        var list = (d.trends || []).map(function (line) {
-          var a = String(line).split(',');
-          return { t: a[0], p: +a[1], v: +a[2], amt: +a[3], avg: +a[4] };
+        var list = (j && j.points || []).map(function (p) {
+          return { t: p.t, p: p.p, v: p.v, amt: p.a, avg: p.avg, side: p.side };
         }).filter(function (x) { return x.t && isFinite(x.p) && x.p > 0; });
-        if (!list.length) throw new Error('分时数据为空（非交易时段或该股停牌）');
-        var data = { pre: pre, list: list, src: d.src || '' };
+        if (!list.length) throw new Error('逐笔分时为空（非交易时段或该股停牌）');
+        var data = { pre: Number(j.pre) || 0, list: list, src: j.src || 'tencent', n: j.n };
         CACHE[key] = { at: Date.now(), data: data };
         return data;
       }, function (e) {
@@ -473,15 +463,12 @@
     var compact = !!inst.opts.compact;
     var list = payload.list || [];
     var pre = Number(payload.pre) || list[0].p;
-    var times = list.map(function (x) { return String(x.t).slice(-5); });
+    var times = list.map(function (x) { return String(x.t).slice(0, 5); });
     var prices = list.map(function (x) { return x.p; });
     var avgs = list.map(function (x) { return isFinite(x.avg) && x.avg > 0 ? x.avg : x.p; });
-    /* 腾讯给的是累计成交量，柱图要用相邻差分才是"每分钟成交" */
-    var vols = list.map(function (x, i) {
-      var cur = isFinite(x.v) ? x.v : 0;
-      var prev = i > 0 && isFinite(list[i - 1].v) ? list[i - 1].v : 0;
-      return Math.max(0, cur - prev);
-    });
+    /* 逐笔点自带每笔成交量（不是累计），直接画柱；全天近 5000 点，
+       折线用 lttb 抽样，否则 canvas 重绘会明显卡顿。 */
+    var vols = list.map(function (x) { return Math.max(0, isFinite(x.v) ? x.v : 0); });
 
     var hi = Math.max.apply(null, prices.concat(avgs, [pre]));
     var lo = Math.min.apply(null, prices.concat(avgs, [pre]));
@@ -560,7 +547,7 @@
       ],
       series: [
         {
-          name: '价格', type: 'line', data: prices, showSymbol: false,
+          name: '价格', type: 'line', data: prices, showSymbol: false, sampling: 'lttb',
           lineStyle: { width: 1.5, color: '#7dd3fc' },
           areaStyle: {
             color: {
@@ -580,7 +567,7 @@
           }
         },
         {
-          name: '均价', type: 'line', data: avgs, showSymbol: false,
+          name: '均价', type: 'line', data: avgs, showSymbol: false, sampling: 'lttb',
           lineStyle: { width: 1, color: '#f5b942', opacity: .9 }
         },
         {
@@ -693,8 +680,9 @@
     }
     function captionOf() {
       if (isTrend(inst.period)) {
-        return '分时' + (inst.data && inst.data.pre ? ' · 昨收 ' + fmt(inst.data.pre, 2) : '') +
-          (inst.data && inst.data.src === 'tencent' ? ' · 腾讯源' : '');
+        return '逐笔分时 · 3秒粒度' +
+          (inst.data && inst.data.n ? ' · ' + inst.data.n + ' 点' : '') +
+          (inst.data && inst.data.pre ? ' · 昨收 ' + fmt(inst.data.pre, 2) : '');
       }
       if (isSec(inst.period)) {
         return '腾讯逐笔 · ' + PERIOD_LABEL[inst.period] + '柱 · 近 ' +
@@ -725,7 +713,7 @@
       var my = ++inst.token;
       inst.data = [];
       var trend = isTrend(inst.period);
-      showState(trend ? '正在加载分时…' : '正在加载 K 线…', true);
+      showState(trend ? '正在加载逐笔分时（首次约 4 秒）…' : '正在加载 K 线…', true);
       var task = trend ? fetchTrend(options.code, options.days)
                        : fetchData(options.code, inst.period, options.days || 300);
       task.then(function (data) {
