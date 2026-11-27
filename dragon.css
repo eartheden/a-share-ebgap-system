@@ -64,6 +64,77 @@
 .dg-card-h span { font-size: 10.5px; color: var(--ink3); }
 
 /* 行业热力 */
+/* 情绪温度：0–100 单一刻度 + 六阶段 */
+.dg-temp {
+  display: flex; align-items: center; gap: 16px; flex-wrap: wrap;
+  margin-bottom: 12px; padding: 12px 16px;
+  border: 1px solid var(--line); border-radius: 9px; background: var(--card);
+}
+.dg-temp-l { flex: 0 0 92px; display: flex; flex-direction: column; }
+.dg-temp-l b { font-size: 28px; font-weight: 600; line-height: 1; }
+.dg-temp-l span { margin-top: 4px; font-size: 10.5px; color: var(--ink3); }
+.dg-temp-m { flex: 1 1 280px; }
+.dg-temp-track { height: 7px; border-radius: 4px; background: var(--side2); overflow: hidden; }
+.dg-temp-track i { display: block; height: 100%; border-radius: 4px;
+  background: linear-gradient(90deg, #85B7EB, #5DCAA5, #FAC775, #ff6b81); }
+.dg-temp-stages { display: flex; justify-content: space-between; margin-top: 7px; }
+.dg-temp-stages span { font-size: 9.5px; color: var(--ink3); }
+.dg-temp-stages span.on { color: var(--ink); font-weight: 600; }
+.dg-temp-stages span.on.s0 { color: #85B7EB; }
+.dg-temp-stages span.on.s1 { color: #5DCAA5; }
+.dg-temp-stages span.on.s2 { color: #FAC775; }
+.dg-temp-stages span.on.s3, .dg-temp-stages span.on.s4 { color: #ff6b81; }
+.dg-temp-stages span.on.s5 { color: #B4B2A9; }
+.dg-temp-r { flex: 1 1 380px; display: flex; flex-wrap: wrap; gap: 5px 14px; justify-content: flex-end; }
+.dg-temp-r span { font-size: 10.5px; color: var(--ink3); }
+.dg-temp-r b { margin-left: 3px; font-size: 12px; color: var(--ink); }
+.dg-temp-r b.up, .dg-mx td.up { color: #ff6b81; }
+.dg-temp-r b.dn, .dg-mx td.dn { color: #00e5a0; }
+.dg-temp-l b.s0, .dg-mx td.s0 { color: #85B7EB; }
+.dg-temp-l b.s1, .dg-mx td.s1 { color: #5DCAA5; }
+.dg-temp-l b.s2, .dg-mx td.s2 { color: #FAC775; }
+.dg-temp-l b.s3, .dg-mx td.s3 { color: #ff6b81; }
+.dg-temp-l b.s4, .dg-mx td.s4 { color: #ff4d6d; }
+.dg-temp-l b.s5, .dg-mx td.s5 { color: #B4B2A9; }
+
+/* 10 日数据矩阵 */
+.dg-mx-scroll { overflow-x: auto; }
+.dg-mx { width: 100%; min-width: 520px; border-collapse: collapse; font-size: 11px; }
+.dg-mx th { padding: 6px 5px; text-align: center; font-size: 10px; font-weight: 400;
+  color: var(--ink3); border-bottom: 1px solid var(--line); white-space: nowrap; }
+.dg-mx td { padding: 6px 5px; text-align: center; border-bottom: 1px solid var(--line2);
+  font-variant-numeric: tabular-nums; }
+.dg-mx td.dt { text-align: left; color: var(--ink3); }
+.dg-mx td.na { color: var(--ink3); }
+.dg-mx tr:last-child td { border-bottom: 0; }
+
+/* 主线板块 RPS */
+.dg-rps-track { flex: 1; display: flex; flex-direction: column; justify-content: center; gap: 2px; }
+.dg-rps-track i { display: block; height: 3px; border-radius: 2px; background: #ff6b81; opacity: .85; }
+.dg-rps-track i.slow { background: #7dd3fc; opacity: .55; }
+
+/* 明日关注 · 定版回验 */
+.dg-watch-card { margin-bottom: 12px; }
+.dg-wstat { display: flex; flex-wrap: wrap; gap: 6px 18px; margin-bottom: 10px;
+  padding: 8px 11px; border-radius: 6px; background: rgba(56,189,248,.06); }
+.dg-wstat span { font-size: 10.5px; color: var(--ink3); }
+.dg-wstat b { margin-left: 4px; font-size: 12px; color: var(--ink); }
+.dg-wstat b.up { color: #ff6b81; }
+.dg-wstat b.dn { color: #00e5a0; }
+.dg-wstat.muted { color: var(--ink3); font-size: 11px; }
+.dg-wtable { width: 100%; min-width: 720px; border-collapse: collapse; font-size: 11.5px; }
+.dg-wtable th { text-align: left; padding: 6px 8px; font-size: 10px; font-weight: 400;
+  color: var(--ink3); border-bottom: 1px solid var(--line); white-space: nowrap; }
+.dg-wtable td { padding: 7px 8px; border-bottom: 1px solid var(--line2); color: var(--ink2);
+  vertical-align: middle; }
+.dg-wtable tr:last-child td { border-bottom: 0; }
+.dg-wtable td.up { color: #ff6b81; }
+.dg-wtable td.dn { color: #00e5a0; }
+.dg-hit { color: #ff6b81; font-weight: 500; }
+.dg-miss { color: var(--ink3); }
+.dg-watch { overflow-x: auto; }
+.dg-watch .dg-btn.mini:disabled { opacity: .6; cursor: default; }
+
 .dg-sectors { display: grid; grid-template-columns: 1fr 1fr; gap: 5px 12px; }
 .dg-sec {
   display: flex; align-items: center; gap: 7px; padding: 5px 7px;

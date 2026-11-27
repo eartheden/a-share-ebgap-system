@@ -317,6 +317,8 @@ class Handler(SimpleHTTPRequestHandler):
             return self._json(stock_suggest_payload(qs))
         if self.path.startswith('/api/paper/list'):
             return self._json({'ok': True, 'trades': paper_list(uid)})
+        if self.path.startswith('/api/dragon/watch'):
+            return self._json(dragon_watch_list())
         if self.path.startswith('/api/dragon/overview'):
             return self._json(dragon_overview())
         if self.path.startswith('/api/dragon/list'):
@@ -460,6 +462,11 @@ class Handler(SimpleHTTPRequestHandler):
             out = call_llm(conf, data)
             return self._json({'ok': True, **out})
 
+        if self.path.startswith('/api/dragon/seal'):
+            body = self._read_json()
+            return self._json(dragon_seal(uid, (body or {}).get('top')))
+        if self.path.startswith('/api/dragon/verify'):
+            return self._json(dragon_verify())
         if self.path.startswith('/api/dragon/snapshot'):
             return self._json(dragon_snapshot(uid))
         if self.path.startswith('/api/paper/buy'):

@@ -739,6 +739,109 @@ def zt_pool_backfill(days=15, force=False):
 # 连板数不靠推断——推断只在东财池不可用时兜底，并在前端明确标注。
 # ============================================================
 
+def dragon_temperature(lu, ld, max_board, broken_rate, prev_avg=None):
+    """短线情绪温度 0–100，六阶段（冰点/启动/发酵/高潮/过热/退潮）。
+
+    借鉴 lianban-local 的加权口径，但权重按我们已有的真实字段重定：
+    涨停 25 + 高度 18 + 封板质量 20 + 跌停惩罚 15 + 昨涨停表现 22。
+    温度是"现在适不适合出手"的单一刻度，不是涨跌预测。
+    """
+    try:
+        lu, ld = int(lu or 0), int(ld or 0)
+        max_board = int(max_board or 0)
+        br = float(broken_rate) if broken_rate is not None else 50.0
+    except (TypeError, ValueError):
+        lu, ld, max_board, br = 0, 0, 0, 50.0
+    t_lu = min(25.0, lu / 100.0 * 25)
+    t_board = min(18.0, max_board / 8.0 * 18)
+    t_seal = max(0.0, (1 - br / 100.0) * 20)
+    t_ld = max(0.0, 15 - ld / 5.0 * 15)
+    if prev_avg is None:
+        t_prev = 11.0                     # 未知按中性偏保守处理
+    else:
+        t_prev = max(0.0, min(22.0, (float(prev_avg) + 5) / 15.0 * 22))
+    total = round(max(0.0, min(100.0, t_lu + t_board + t_seal + t_ld + t_prev)), 1)
+    # 退潮是状态覆盖，不是温度区间：大面积跌停或炸板失控时无论分数多少都不该出手
+    if ld >= 20 or br >= 55:
+        stage = '退潮'
+    # 封板质量和跌停惩罚两项最低仍贡献约 10+15 分，阈值按实际分布定，
+    # 否则"只有几只涨停、炸板过半"会被误判成启动。
+    elif total < 28:
+        stage = '冰点'
+    elif total < 40:
+        stage = '启动'
+    elif total < 60:
+        stage = '发酵'
+    elif total < 78:
+        stage = '高潮'
+    else:
+        stage = '过热'
+    return total, stage
+
+
+def dragon_matrix(days=10):
+    """近 N 日数据矩阵：每天一行，前端做红绿渐变横排。"""
+    with db_conn() as c:
+        rows = c.execute('''SELECT date, limit_up, limit_down, max_board, broken_rate,
+            up_ratio, amount, emotion, temperature, stage, promotion FROM zt_daily
+            ORDER BY date DESC LIMIT ?''', (min(30, max(3, int(days or 10))),)).fetchall()
+    out = []
+    for r in rows:
+        d = dict(r)
+        # 历史记录落库时还没有温度字段，按同样公式补算，保证矩阵不断档
+        if d.get('temperature') is None:
+            t, s = dragon_temperature(d.get('limit_up'), d.get('limit_down'),
+                                      d.get('max_board'), d.get('broken_rate'), None)
+            d['temperature'], d['stage'] = t, s
+            d['calc'] = True
+        out.append(d)
+    out.reverse()
+    return out
+
+
+def dragon_sector_rps(limit=10):
+    """板块 RPS5 / RPS20：用历史 sector_top 的上榜天数和涨停数做强度排名。
+
+    RPS 是横截面百分位，不是绝对收益——反映的是"最近资金更认哪个方向"。
+    """
+    with db_conn() as c:
+        rows = c.execute('''SELECT date, sector_top FROM zt_daily
+            ORDER BY date DESC LIMIT 20''').fetchall()
+    agg = {}
+    # 老数据里混着"主板/创业板"这类上市板，不是题材方向，排掉
+    skip = ('主板', '创业板', '科创板', '北交所', '沪深京')
+    for i, r in enumerate(rows):
+        try:
+            secs = json.loads(r['sector_top']) if r['sector_top'] else []
+        except Exception:
+            secs = []
+        for s in secs:
+            name = s.get('name')
+            if not name or name in skip:
+                continue
+            a = agg.setdefault(name, {'name': name, 'days5': 0, 'days20': 0,
+                                      'lu5': 0, 'lu20': 0, 'fund': 0.0})
+            lu = s.get('lu') or 0
+            a['days20'] += 1
+            a['lu20'] += lu
+            a['fund'] += s.get('fund') or 0
+            if i < 5:
+                a['days5'] += 1
+                a['lu5'] += lu
+    arr = list(agg.values())
+    if not arr:
+        return []
+    for key, tag in (('lu5', 'rps5'), ('lu20', 'rps20')):
+        vals = sorted(set(a[key] for a in arr), reverse=True)
+        pos = {v: i for i, v in enumerate(vals)}
+        for a in arr:
+            a[tag] = round((1 - pos[a[key]] / max(1, len(vals) - 1)) * 100) if len(vals) > 1 else 50
+    arr.sort(key=lambda x: (-x['rps5'], -x['rps20']))
+    for a in arr:
+        a['fund'] = round(a['fund'], 2)
+    return arr[:limit]
+
+
 def dragon_emotion_label(lu, ld, max_board, up_ratio=None, broken_rate=None):
     """把当日情绪映射成五阶段之一：冰点/启动/发酵/高潮/退潮。
 
@@ -1080,7 +1183,8 @@ def _batch_quotes(codes):
             if len(p) < 33:
                 continue
             try:
-                out[p[2]] = {'name': p[1], 'price': _f(p[3]), 'pct': _f(p[32])}
+                out[p[2]] = {'name': p[1], 'price': _f(p[3]), 'pct': _f(p[32]),
+                             'high': _f(p[33]) if len(p) > 33 else None}
             except Exception:
                 continue
     return out
@@ -1155,21 +1259,36 @@ def dragon_overview():
     lu_n = (pool.get('total') if pool.get('ok') else payload.get('limitUp')) or 0
     ld_n = ((dt.get('total') or 0) if dt.get('ok') else (payload.get('limitDown') or 0)) or 0
     zb_n = (zb.get('total') or 0) if zb.get('ok') else 0
+    br = zt_broken_rate(lu_n, zb_n)
+    yst = _yesterday_lu_perf()
+    promotion = (round(yst['limit_again'] * 100.0 / yst['count'], 1)
+                 if yst.get('ok') and yst.get('count') else None)
+    temp, stage = dragon_temperature(lu_n, ld_n,
+                                     (pool.get('max_board') if pool.get('ok') else 0) or 0,
+                                     br, yst.get('avg_pct') if yst.get('ok') else None)
+    today = time.strftime('%Y-%m-%d')
+    with db_conn() as c:
+        c.execute('UPDATE zt_daily SET temperature=?, stage=?, promotion=? WHERE date=?',
+                  (temp, stage, promotion, today))
+        c.commit()
     return {
         'ok': True,
-        'date': time.strftime('%Y-%m-%d'),
+        'date': today,
         'at': payload.get('at'),
+        'temperature': temp, 'stage': stage, 'promotion': promotion,
         'market': {
             'limit_up': lu_n, 'limit_down': ld_n,
             'up_ratio': payload.get('upRatio') or 0,
             'amount': payload.get('amount') or 0,
             'dist': payload.get('dist') or {},
-            'broken': zb_n, 'broken_rate': zt_broken_rate(lu_n, zb_n),
+            'broken': zb_n, 'broken_rate': br,
             'src': payload.get('src'),
         },
         'sectors': _industry_of_pool(pool),
+        'rps': dragon_sector_rps(),
+        'matrix': dragon_matrix(10),
         'ladder': (pool.get('ladder') or []) if pool.get('ok') else [],
-        'yesterday': _yesterday_lu_perf(),
+        'yesterday': yst,
     }
 
 
@@ -1184,6 +1303,115 @@ def dragon_list(user_id, date=None, days=1):
                 (SELECT MAX(date) FROM zt_picks WHERE user_id=?) ORDER BY score DESC''',
                 (user_id, user_id)).fetchall()
         return [{k: r[k] for k in r.keys() if k != 'user_id'} for r in rows]
+
+
+# ============================================================
+# 明日关注清单：收盘定版 + 次日回验
+# ------------------------------------------------------------
+# 定版后不允许修改——否则命中率是自欺欺人。
+# 次日自动回验个股命中、方向命中、追买高点收益。
+# ============================================================
+
+def _watch_stats(rows):
+    """命中率统计：个股=次日收涨，方向=同行业次日有涨停。"""
+    rows = [r for r in (rows or []) if r.get('verified_at')]
+    if not rows:
+        return {'count': 0, 'stock_rate': None, 'dir_rate': None,
+                'avg_next': None, 'avg_high': None}
+    def avg(key):
+        vals = [r[key] for r in rows if r.get(key) is not None]
+        return round(sum(vals) / len(vals), 2) if vals else None
+    return {
+        'count': len(rows),
+        'stock_rate': round(sum(1 for r in rows if r.get('hit_stock') == 1) * 100.0 / len(rows), 1),
+        'dir_rate': round(sum(1 for r in rows if r.get('hit_direction') == 1) * 100.0 / len(rows), 1),
+        'avg_next': avg('next_pct'),
+        'avg_high': avg('next_high_pct'),
+    }
+
+
+def dragon_seal(user_id, top=5):
+    """按当日选股引擎评分定版明日关注清单（幂等，已有则不覆盖）。"""
+    today = time.strftime('%Y-%m-%d')
+    with db_conn() as c:
+        old = c.execute('SELECT * FROM dragon_watch WHERE date=? ORDER BY score DESC',
+                        (today,)).fetchall()
+        if old:
+            return {'ok': True, 'sealed': True, 'already': True, 'date': today,
+                    'count': len(old), 'picks': [dict(r) for r in old],
+                    'stats': _watch_stats(c.execute(
+                        'SELECT * FROM dragon_watch WHERE verified_at IS NOT NULL ORDER BY date DESC LIMIT 20'
+                    ).fetchall())}
+        picks = c.execute('''SELECT * FROM zt_picks
+            WHERE user_id=? AND date=? AND flag='pick' ORDER BY score DESC LIMIT ?''',
+            (user_id, today, min(10, max(3, int(top or 5))))).fetchall()
+        if not picks:
+            return {'ok': False, 'error': '当日还没有候选清单，先点「生成今日清单」'}
+        for p in picks:
+            c.execute('''INSERT OR IGNORE INTO dragon_watch
+                (date, code, name, ind, score, board_num, base_price, reason, sealed)
+                VALUES (?,?,?,?,?,?,?,?,1)''',
+                (today, p['code'], p['name'], p['ind'], p['score'],
+                 p['board_num'], p['price'], p['reason']))
+        c.commit()
+        rows = c.execute('SELECT * FROM dragon_watch WHERE date=? ORDER BY score DESC',
+                         (today,)).fetchall()
+    return {'ok': True, 'sealed': True, 'already': False, 'date': today,
+            'count': len(rows), 'picks': [dict(r) for r in rows], 'stats': None}
+
+
+def dragon_verify():
+    """回验最近一个已定版但未验证的交易日；没有新待验则返回历史统计。"""
+    today = time.strftime('%Y-%m-%d')
+    with db_conn() as c:
+        row = c.execute('''SELECT date FROM dragon_watch
+            WHERE verified_at IS NULL AND date < ? ORDER BY date DESC LIMIT 1''',
+            (today,)).fetchone()
+        if not row:
+            done = [dict(r) for r in c.execute('''SELECT * FROM dragon_watch
+                WHERE verified_at IS NOT NULL ORDER BY date DESC LIMIT 20''').fetchall()]
+            return {'ok': True, 'new': False, 'history': done,
+                    'stats': _watch_stats(done)}
+        d = row['date']
+        rows = [dict(r) for r in c.execute(
+            'SELECT * FROM dragon_watch WHERE date=?', (d,)).fetchall()]
+    quotes = _batch_quotes([r['code'] for r in rows])
+    # 方向命中：该行业当日有涨停（用东财涨停池 hybk 聚合的真实行业）
+    pool = em_pool('zt')
+    hot = set()
+    if pool.get('ok'):
+        for r in (pool.get('list') or []):
+            if r.get('ind'):
+                hot.add(r['ind'])
+    stamp = time.strftime('%Y-%m-%d %H:%M:%S')
+    with db_conn() as c:
+        for r in rows:
+            q = quotes.get(r['code']) or {}
+            pct = q.get('pct')
+            high = q.get('high')
+            base = r.get('base_price')
+            hp = (round((high / base - 1) * 100, 2)
+                  if high is not None and base and base > 0 else None)
+            c.execute('''UPDATE dragon_watch SET verify_date=?, next_pct=?, next_high_pct=?,
+                hit_stock=?, hit_direction=?, verified_at=? WHERE date=? AND code=?''',
+                (today, pct, hp, 1 if (pct is not None and pct > 0) else 0,
+                 1 if (r['ind'] in hot) else 0, stamp, d, r['code']))
+        c.commit()
+        done = [dict(r) for r in c.execute('''SELECT * FROM dragon_watch
+            WHERE verified_at IS NOT NULL ORDER BY date DESC LIMIT 20''').fetchall()]
+        batch = [r for r in done if r['date'] == d]
+    return {'ok': True, 'new': True, 'date': d, 'batch': batch,
+            'history': done, 'stats': _watch_stats(done)}
+
+
+def dragon_watch_list(limit=20):
+    """定版清单 + 回验历史，一并返回给看板。"""
+    with db_conn() as c:
+        rows = c.execute('''SELECT * FROM dragon_watch ORDER BY date DESC, score DESC LIMIT ?''',
+                         (min(60, max(5, int(limit or 20))),)).fetchall()
+        done = [dict(r) for r in c.execute('''SELECT * FROM dragon_watch
+            WHERE verified_at IS NOT NULL ORDER BY date DESC LIMIT 20''').fetchall()]
+    return {'ok': True, 'picks': [dict(r) for r in rows], 'stats': _watch_stats(done)}
 
 
 def dragon_emotion_series(days=30):

@@ -20,6 +20,7 @@ import store
 from market import (dragon_emotion_label, dragon_score, _limit_board,
                     zt_broken_rate, _pool_row)
 from stock_proxy import _kdate, _T_KLINE_KINDS
+from market import dragon_temperature
 
 
 class TestDatabase(unittest.TestCase):
@@ -178,6 +179,25 @@ class TestKlinePeriods(unittest.TestCase):
         self.assertEqual(_kdate('202611261500'), '2026-11-26 15:00')
         self.assertEqual(_kdate('20261126'), '2026-11-26')
         self.assertEqual(_kdate('2026-11-26'), '2026-11-26')
+
+
+class TestTemperature(unittest.TestCase):
+    """情绪温度 0-100 与六阶段口径。"""
+
+    def test_ebb_overrides_temperature(self):
+        # 大面积跌停时无论其他多好都不该出手
+        t, s = dragon_temperature(60, 30, 5, 20, 5)
+        self.assertEqual(s, '退潮')
+        self.assertTrue(0 <= t <= 100)
+
+    def test_hot_stage(self):
+        t, s = dragon_temperature(100, 2, 7, 10, 10)
+        self.assertEqual(s, '过热')
+        self.assertGreater(t, 75)
+
+    def test_cold_stage(self):
+        t, s = dragon_temperature(3, 1, 1, 50, -8)
+        self.assertEqual(s, '冰点')
 
 
 if __name__ == '__main__':

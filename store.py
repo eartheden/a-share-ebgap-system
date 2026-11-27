@@ -123,7 +123,8 @@ def db_init():
                 created_at TEXT DEFAULT (datetime('now','localtime'))
             )''')
         _ensure_cols(c, 'zt_daily', [('lu_codes', 'TEXT'), ('broken', 'INTEGER'),
-                                     ('broken_rate', 'REAL')])
+                                     ('broken_rate', 'REAL'), ('temperature', 'REAL'),
+                                     ('stage', 'TEXT'), ('promotion', 'REAL')])
         c.execute('''
             CREATE TABLE IF NOT EXISTS zt_picks (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -148,6 +149,27 @@ def db_init():
             )''')
         _ensure_cols(c, 'zt_picks', [('fund', 'REAL'), ('zbc', 'INTEGER'), ('fbt', 'TEXT')])
         c.execute('CREATE INDEX IF NOT EXISTS idx_ztpicks_user_date ON zt_picks(user_id, date)')
+        # 明日关注清单：收盘后按选股引擎评分定版，次日自动回验，定版后不悔改
+        c.execute('''
+            CREATE TABLE IF NOT EXISTS dragon_watch (
+                date TEXT NOT NULL,
+                code TEXT NOT NULL,
+                name TEXT,
+                ind TEXT,
+                score REAL,
+                board_num INTEGER DEFAULT 1,
+                base_price REAL,
+                reason TEXT,
+                sealed INTEGER DEFAULT 1,
+                verify_date TEXT,
+                next_pct REAL,
+                next_high_pct REAL,
+                hit_stock INTEGER,
+                hit_direction INTEGER,
+                verified_at TEXT,
+                PRIMARY KEY (date, code)
+            )''')
+        _ensure_cols(c, 'dragon_watch', [('base_price', 'REAL')])
         c.execute('''
             CREATE TABLE IF NOT EXISTS daily_advice (
                 date TEXT NOT NULL,
