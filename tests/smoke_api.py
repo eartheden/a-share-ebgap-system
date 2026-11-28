@@ -27,7 +27,8 @@ CASES = [
     ('advice/list', '/api/advice/list?limit=2', lambda j: j.get('ok') is True, True),
     ('dragon/emotion', '/api/dragon/emotion?days=5', lambda j: j.get('ok') is True, True),
     ('dragon/overview', '/api/dragon/overview',
-     lambda j: j.get('ok') is True and 'sectors' in j and 'matrix' in j and 'rps' in j, True),
+     lambda j: (j.get('ok') is True and 'sectors' in j and 'matrix' in j
+                and 'rps' in j and 'reasons' in j and 'analog' in j), True),
     ('dragon/watch', '/api/dragon/watch',
      lambda j: j.get('ok') is True and 'picks' in j and 'stats' in j, True),
     ('dragon/list', '/api/dragon/list', lambda j: j.get('ok') is True, True),

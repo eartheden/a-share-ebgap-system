@@ -4,6 +4,7 @@
 全局缓存（_dns_cache/_http_cache/_tencent_cache 等）在本模块内共享单例。
 """
 import concurrent.futures
+import datetime
 import http.client
 import json
 import os
@@ -739,6 +740,110 @@ def zt_pool_backfill(days=15, force=False):
 # 连板数不靠推断——推断只在东财池不可用时兜底，并在前端明确标注。
 # ============================================================
 
+_ths_reason_cache = {}
+
+
+def _ths_reasons(date_str=None):
+    """同花顺涨停池 → {6位代码: 涨停原因}。
+
+    东财池只给行业（hybk），给不出"为什么涨停"。同花顺的 reason_type
+    是人工归因的题材标签（如"算力+存储新品+战略合作"），短线最看这个。
+    拿不到就返回空字典，前端不显示这一列，不编造原因。
+    """
+    # 周末 / 节假日直接传当天会拿到空数组，向前回溯最多 4 天找最近交易日
+    days = [date_str] if date_str else [
+        (datetime.date.today() - datetime.timedelta(days=i)).strftime('%Y%m%d')
+        for i in range(4)
+    ]
+    out = {}
+    for d in days:
+        hit = _ths_reason_cache.get(d)
+        if hit and time.time() - hit[0] < 300:
+            return hit[1]
+        base = ('https://data.10jqka.com.cn/dataapi/limit_up/limit_up_pool?page=%d&limit=200'
+                '&field=199112,10,9001,330323,330324,330325,9002,330329,133971,133970,'
+                '1968584,3475914,9003,9004&filter=HS,GEM2STAR&order_field=330324&order_type=0'
+                '&date=' + d)
+        try:
+            for page in (1, 2, 3):
+                req = urllib.request.Request(base % page, headers={
+                    'User-Agent': ('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) '
+                                   'AppleWebKit/537.36 Chrome/120 Safari/537.36'),
+                    'Referer': 'https://data.10jqka.com.cn/',
+                })
+                with urllib.request.urlopen(req, timeout=10) as r:
+                    j = json.loads(r.read().decode('utf-8', 'replace'))
+                data = j.get('data') or {}
+                info = data.get('info') or []
+                for it in info:
+                    code = str(it.get('code') or '')
+                    reason = it.get('reason_type')
+                    if code and reason:
+                        out[code] = reason
+                total = ((data.get('page') or {}).get('total') or 0)
+                if len(out) >= total or not info:
+                    break
+        except Exception:
+            out = {}
+        if out:
+            _ths_reason_cache[d] = (time.time(), out)
+            return out
+    return {}
+
+
+def dragon_analog():
+    """同景矩阵：当前"阶段 + 连续第几天"在历史上对应什么样的次日。
+
+    短线真正要的不是"今天多少度"，而是"上次这个位置之后怎么走的"。
+    样本不足 2 个时明说样本数，不给伪结论。
+    """
+    with db_conn() as c:
+        rows = [dict(r) for r in c.execute('''SELECT date, limit_up, limit_down,
+            max_board, broken_rate, temperature, stage, emotion FROM zt_daily
+            ORDER BY date ASC''').fetchall()]
+    if len(rows) < 3:
+        return {'ok': False, 'error': '历史不足 3 天', 'cells': [], 'current': None}
+    for r in rows:
+        if r.get('stage') is None:
+            t, s = dragon_temperature(r.get('limit_up'), r.get('limit_down'),
+                                      r.get('max_board'), r.get('broken_rate'), None)
+            r['temperature'], r['stage'] = t, s
+    streak, prev = 0, None
+    for r in rows:
+        st = r.get('stage') or '—'
+        streak = streak + 1 if st == prev else 1
+        r['streak'] = streak
+        prev = st
+
+    buckets = {}
+    for i in range(len(rows) - 1):
+        cur, nxt = rows[i], rows[i + 1]
+        key = (cur.get('stage') or '—', min(cur.get('streak'), 4))
+        b = buckets.setdefault(key, {'n': 0, 'lu_delta': 0, 'temp_delta': 0, 'up': 0})
+        d_lu = (nxt.get('limit_up') or 0) - (cur.get('limit_up') or 0)
+        d_t = (nxt.get('temperature') or 0) - (cur.get('temperature') or 0)
+        b['n'] += 1
+        b['lu_delta'] += d_lu
+        b['temp_delta'] += d_t
+        if d_t > 0:
+            b['up'] += 1
+    cells = []
+    for (stage, st), b in buckets.items():
+        cells.append({
+            'stage': stage, 'streak': st, 'n': b['n'],
+            'avg_lu_delta': round(b['lu_delta'] / b['n'], 1),
+            'avg_temp_delta': round(b['temp_delta'] / b['n'], 1),
+            'up_rate': round(b['up'] * 100.0 / b['n'], 0),
+        })
+    cells.sort(key=lambda x: (x['stage'], x['streak']))
+    last = rows[-1]
+    cur_key = (last.get('stage') or '—', min(last.get('streak'), 4))
+    current = next((x for x in cells if (x['stage'], x['streak']) == cur_key), None)
+    return {'ok': True, 'cells': cells, 'current': current,
+            'stage': last.get('stage'), 'streak': last.get('streak'),
+            'samples': len(rows) - 1}
+
+
 def dragon_temperature(lu, ld, max_board, broken_rate, prev_avg=None):
     """短线情绪温度 0–100，六阶段（冰点/启动/发酵/高潮/过热/退潮）。
 
@@ -1287,6 +1392,8 @@ def dragon_overview():
         'sectors': _industry_of_pool(pool),
         'rps': dragon_sector_rps(),
         'matrix': dragon_matrix(10),
+        'reasons': _ths_reasons(),
+        'analog': dragon_analog(),
         'ladder': (pool.get('ladder') or []) if pool.get('ok') else [],
         'yesterday': yst,
     }

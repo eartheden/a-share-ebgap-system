@@ -48,6 +48,7 @@
         '<button class="dg-btn main" id="dg-gen">生成今日清单</button>' +
         '</div>' +
         '<div class="dg-temp" id="dg-temp"></div>' +
+        '<div class="dg-analog" id="dg-analog"></div>' +
         '<div class="dg-main">' +
         '<section class="dg-card dg-sec-card"><div class="dg-card-h">' +
         '<h2>主线板块 · RPS</h2><span id="dg-sec-meta">点选筛选候选</span></div>' +
@@ -184,6 +185,7 @@
   function paint() {
     if (!$('dg-temp')) return;
     paintTemperature();
+    paintAnalog();
     paintSectors();
     paintMatrix();
     paintLadderH();
@@ -217,6 +219,25 @@
         '<span>昨涨停今日 <b class="' + (y.avg_pct >= 0 ? 'up' : 'dn') + '">' +
           (y.ok ? pct(y.avg_pct) : '—') + '</b></span>' +
       '</div>';
+  }
+
+  /* 同景矩阵：当前"阶段 + 连续第几天"在历史上对应什么样的次日。
+     短线真正要的不是"今天多少度"，而是"上次这个位置之后怎么走的"。 */
+  function paintAnalog() {
+    var box = $('dg-analog'); if (!box) return;
+    var a = (S.overview && S.overview.analog) || {};
+    if (!a.ok || !a.current) { box.hidden = true; box.innerHTML = ''; return; }
+    var c = a.current;
+    var warn = c.n < 2 ? '<span class="dg-awarn">样本过少，仅供参考</span>' : '';
+    box.innerHTML = '<b>同景</b>' +
+      '<span class="dg-a-stage">' + esc(a.stage) + ' 第 ' + a.streak + ' 天</span>' +
+      '<span>历史出现 <b>' + c.n + '</b> 次</span>' +
+      '<span>次日温度 <b class="' + (c.avg_temp_delta >= 0 ? 'up' : 'dn') + '">' +
+        (c.avg_temp_delta >= 0 ? '+' : '') + fx(c.avg_temp_delta, 1) + '</b></span>' +
+      '<span>次日涨停 <b class="' + (c.avg_lu_delta >= 0 ? 'up' : 'dn') + '">' +
+        (c.avg_lu_delta >= 0 ? '+' : '') + fx(c.avg_lu_delta, 1) + '</b></span>' +
+      '<span>升温概率 <b>' + fx(c.up_rate, 0) + '%</b></span>' + warn;
+    box.hidden = false;
   }
 
   /* 近 10 日数据矩阵：一行一天，红绿深浅表示强弱——比三张单日图更能看趋势 */
@@ -531,6 +552,12 @@
     }).join('');
   }
 
+  /* 涨停原因按代码查同花顺归因表；查不到显示 —，不编造 */
+  function themeOf(code) {
+    var r = (S.overview && S.overview.reasons) || {};
+    return r[code] || '—';
+  }
+
   function filteredPicks() {
     return S.picks.filter(function (p) {
       if (S.sector && p.ind !== S.sector) return false;
@@ -588,6 +615,7 @@
         '<td>' + boardCell(p) + '</td>' +
         '<td>' + fundCell(p) + '</td>' +
         '<td>' + esc(p.ind || '—') + '</td>' +
+        '<td class="dg-theme" title="' + esc(themeOf(p.code)) + '">' + esc(themeOf(p.code)) + '</td>' +
         '<td class="dg-up">' + pct(p.pct) + '</td>' +
         '<td class="' + (risk ? 'dg-out' : '') + '">' +
           (p.inflow == null ? '—' : fx(p.inflow, 2) + ' 亿') + '</td>' +
@@ -598,7 +626,7 @@
     var head = '<table class="dg-table"><thead><tr>' +
       '<th class="c-score">评分</th><th class="c-name">名称 / 代码</th>' +
       '<th class="c-board">连板</th><th class="c-fund">封单</th>' +
-      '<th class="c-ind">行业</th>' +
+      '<th class="c-ind">行业</th><th class="c-theme">题材 / 涨停原因</th>' +
       '<th class="c-pct">涨幅<sup title="低价股按分取整，实际涨幅可能略超 10%">?</sup></th>' +
       '<th class="c-inflow">主力资金</th><th>入选理由</th><th class="c-act"></th>' +
       '</tr></thead><tbody>';

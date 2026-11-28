@@ -97,6 +97,22 @@
 .dg-temp-l b.s4, .dg-mx td.s4 { color: #ff4d6d; }
 .dg-temp-l b.s5, .dg-mx td.s5 { color: #B4B2A9; }
 
+/* 同景提示：当前阶段位置的历史参照 */
+.dg-analog {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 6px 16px;
+  margin: -6px 0 12px; padding: 8px 15px;
+  border: 1px dashed var(--line); border-radius: 7px;
+  font-size: 10.5px; color: var(--ink3);
+}
+.dg-analog[hidden] { display: none; }
+.dg-analog > b { color: var(--acc); font-weight: 500; }
+.dg-a-stage { color: var(--ink); font-weight: 500; }
+.dg-analog b { color: var(--ink); font-weight: 600; }
+.dg-analog b.up { color: #ff6b81; }
+.dg-analog b.dn { color: #00e5a0; }
+.dg-awarn { margin-left: auto; padding: 1px 6px; border-radius: 3px;
+  background: rgba(250,199,117,.14); color: #FAC775; }
+
 /* 10 日数据矩阵 */
 .dg-mx-scroll { overflow-x: auto; }
 .dg-mx { width: 100%; min-width: 520px; border-collapse: collapse; font-size: 11px; }
@@ -258,7 +274,7 @@
 
 /* 候选表 */
 .dg-picks { overflow-x: auto; }
-.dg-table { width: 100%; min-width: 960px; table-layout: fixed; border-collapse: collapse; font-size: 12px; }
+.dg-table { width: 100%; min-width: 1140px; table-layout: fixed; border-collapse: collapse; font-size: 12px; }
 .dg-table th {
   text-align: left; padding: 7px 9px; color: var(--ink3); font-weight: 400; font-size: 10.5px;
   border-bottom: 1px solid var(--line); white-space: nowrap;
@@ -268,7 +284,12 @@
 .dg-table .c-name { width: 100px; }
 .dg-table .c-board { width: 92px; }
 .dg-table .c-fund { width: 90px; }
-.dg-table .c-ind { width: 88px; }
+.dg-table .c-ind { width: 84px; }
+.dg-table .c-theme { width: 190px; }
+/* 涨停原因是核心信息，长题材允许两行，不要一行截断成半句 */
+.dg-theme { font-size: 10px; line-height: 1.45; color: var(--ink3);
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+  overflow: hidden; white-space: normal; }
 .dg-table .c-pct { width: 70px; }
 .dg-table .c-inflow { width: 86px; }
 .dg-table .c-act { width: 84px; text-align: right; }
@@ -311,6 +332,7 @@
   .dg-sectors { grid-template-columns: 1fr; }
   .dg-td-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .dg-table { min-width: 860px; }
-  .dg-table .c-ind { display: none; }
-  .dg-table th:nth-child(5), .dg-table td:nth-child(5) { display: none; }
+  .dg-table .c-ind, .dg-table .c-theme { display: none; }
+  .dg-table th:nth-child(5), .dg-table td:nth-child(5),
+  .dg-table th:nth-child(6), .dg-table td:nth-child(6) { display: none; }
 }
