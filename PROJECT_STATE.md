@@ -1,8 +1,8 @@
 # PROJECT_STATE · A股股债利差系统
 
-> 更新：2026-11-26 22:45
+> 更新：2026-11-29 21:55
 > 当前档位：全团档（模块合并 + 视觉重构）
-> 当前阶段：Phase 3.4 完成，龙头战法 × 涨停地图合并改造交付
+> 当前阶段：Phase 4.2 完成，龙头战法点个股直达个股分析
 
 ## ⚠️ 核心发现：报告审错了副本
 报告分析的是 `/Users/liamwang/Desktop/A股股债利差系统`（server.py 1955 行旧版），
@@ -398,6 +398,34 @@ D5 评分因此给到 100 分。已在页面说明里标注口径；若要与东
 `index.html`（dragon v8 / css v9）、`tests/smoke_api.py`（overview 断言加 reasons/analog）
 
 **验收**：单测 20/20、冒烟 18/18；浏览器无 pageError、无横向溢出；五层结构完整。
+
+## Phase 4.2 已完成：龙头战法点个股直达个股分析（2026-11-29）
+
+用户要求「点一下个股直接跳到个股分析」。原来的行为是弹 K 线小窗，看不到六维评分/资金面/逐笔意图。
+
+**改动**：
+- `dragon.js`：候选清单与定版清单的个股名改为 `data-analyze` → `goAnalyze(code)`：
+  pushState 换 `#stock=代码` → `EB_APP.show('stock')` → 个股页 renderView 从 hash 取代码，
+  只发一次请求；刷新/登录后仍能回到这只票；浏览器后退可回到龙头战法清单（全站其他位置仍是 replaceState，不积历史）
+- `dragon.js`：K 线弹层保留为操作列的小「K」按钮（`data-kline`），不离开本页快速看图
+- `dragon.css`：操作列 84 → 122px，`.dg-acts` 两个动作横排；顺带修手机横向溢出——
+  `.dg-main` 在 ≤1240 用 `minmax(0,1fr)`（`1fr` 的 min-content 让行业卡被顶到 554px）
+- `app.js`：hashchange 在原视图内换参数时（`#stock=A → #stock=B`、浏览器前进后退）也重读 hash，
+  以前 `v !== S.view` 不成立就什么都不做，页面停在旧标的
+- `index.html`：dragon.js v10 / dragon.css v11 / app.js v28
+
+**实测**：
+- 点清单个股名 → `#stock=603186`，页面落在「华正新材 603186」，六维评分 66.9「等回调」，无报错
+- 点定版清单个股名同样跳转
+- 点「K」→ K 线弹层打开且 hash 仍是 `#dragon`，不跳走
+- 后退 → 回 `#dragon` 且导航高亮回「10 龙头战法」；前进 → 回个股页
+- 同文档把 hash 从 `#stock=000889` 改到 `#stock=603186` → 重新分析并换成华正新材
+- 375 / 834 / 1440 三档均无横向溢出；pageError 0
+- 单测 20/20、冒烟 18/18
+
+备份：`_backup/stock-jump-20261129-214526/`（dragon.js / dragon.css / index.html）
+证据：`evidence/2026-11-29-stock-jump/`（3 张截图）
+测试用临时会话已从 sessions 表删除，未留账号。
 
 ## 下一步（≤3 条）
 1. 决定云端同步时点（用户未答，默认验证稳后再上）

@@ -105,8 +105,14 @@
           if (p1) buyOne(p1, b);
           return;
         }
-        if ((b = e.target.closest('[data-detail]'))) {
-          var p2 = S.picks.filter(function (x) { return x.code === b.getAttribute('data-detail'); })[0];
+        /* 点个股 → 直接进行情分析页（六维评分/资金面/逐笔意图），不再只弹 K 线小窗。
+           K 线仍保留在操作列的「K」按钮上，做不离开本页的快速看图。 */
+        if ((b = e.target.closest('[data-analyze]'))) {
+          goAnalyze(b.getAttribute('data-analyze'));
+          return;
+        }
+        if ((b = e.target.closest('[data-kline]'))) {
+          var p2 = S.picks.filter(function (x) { return x.code === b.getAttribute('data-kline'); })[0];
           if (p2) openDetail(p2);
         }
       });
@@ -300,7 +306,9 @@
         var hit = p.hit_stock == null ? '<span class="dg-na">待验</span>'
           : (p.hit_stock ? '<span class="dg-hit">命中</span>' : '<span class="dg-miss">未中</span>');
         return '<tr><td>' + esc(String(p.date).slice(5)) + '</td>' +
-          '<td><b>' + esc(p.name) + '</b><br><span class="dg-code">' + esc(p.code) + '</span></td>' +
+          '<td><button type="button" class="dg-name" data-analyze="' + esc(p.code) +
+            '" title="打开个股分析"><b>' + esc(p.name) + '</b><br><span class="dg-code">' +
+            esc(p.code) + '</span></button></td>' +
           '<td>' + esc(p.ind || '—') + '</td><td>' + fx(p.score, 0) + '</td>' +
           '<td>' + (Number(p.board_num) > 1 ? p.board_num + ' 板' : '首板') + '</td>' +
           '<td class="' + (p.next_pct >= 0 ? 'up' : 'dn') + '">' +
@@ -609,8 +617,8 @@
       var risk = p.flag === 'risk';
       return '<tr' + (risk ? ' class="dg-risk-row"' : '') + '>' +
         '<td><span class="dg-score ' + (risk ? 'low' : cls) + '">' + fx(sc, 0) + '</span></td>' +
-        '<td><button type="button" class="dg-name" data-detail="' + esc(p.code) +
-          '" title="查看分时与 K 线"><b>' + esc(p.name) + '</b><br><span class="dg-code">' +
+        '<td><button type="button" class="dg-name" data-analyze="' + esc(p.code) +
+          '" title="打开个股分析 · 评分/资金面/逐笔意图"><b>' + esc(p.name) + '</b><br><span class="dg-code">' +
           esc(p.code) + '</span></button></td>' +
         '<td>' + boardCell(p) + '</td>' +
         '<td>' + fundCell(p) + '</td>' +
@@ -620,7 +628,11 @@
         '<td class="' + (risk ? 'dg-out' : '') + '">' +
           (p.inflow == null ? '—' : fx(p.inflow, 2) + ' 亿') + '</td>' +
         '<td class="dg-reason">' + esc(p.reason) + '</td>' +
-        '<td><button class="dg-btn mini" data-code="' + esc(p.code) + '">虚拟买入</button></td>' +
+        '<td class="c-act"><span class="dg-acts">' +
+          '<button type="button" class="dg-btn mini ghost" data-kline="' + esc(p.code) +
+            '" title="不离开本页，快速看 K 线与封板细节">K</button>' +
+          '<button class="dg-btn mini" data-code="' + esc(p.code) + '">虚拟买入</button>' +
+        '</span></td>' +
         '</tr>';
     }
     var head = '<table class="dg-table"><thead><tr>' +
@@ -645,6 +657,21 @@
       }
     }
     box.innerHTML = html;
+  }
+
+  /* 点个股 → 直接跳到个股分析页。
+     顺序有讲究：先把 hash 换成 #stock=代码，再切视图——app.js 的 show() 会保留
+     =参数，个股页的 renderView() 又从 hash 里取代码，于是只发一次请求，
+     刷新/登录后也还能回到这只票。
+     用 pushState 而不是 replaceState：这样浏览器「后退」能回到龙头战法清单，
+     而不是直接退出应用（全站其他位置都是 replaceState，不会积历史）。 */
+  function goAnalyze(code) {
+    if (!code) return;
+    if (window.EB_KLINE) { try { window.EB_KLINE.close(); } catch (e) { /* ignore */ } }
+    try { history.pushState(null, '', '#stock=' + code); }
+    catch (e) { try { history.replaceState(null, '', '#stock=' + code); } catch (e2) { /* ignore */ } }
+    if (window.EB_APP && typeof window.EB_APP.show === 'function') window.EB_APP.show('stock');
+    else { var n = document.querySelector('.navi[data-v="stock"]'); if (n) n.click(); }
   }
 
   function openDetail(p) {

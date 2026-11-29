@@ -1193,8 +1193,13 @@
     window.scrollTo({ top: 0, behavior: 'instant' });
   }
   window.addEventListener('hashchange', function () {
-    var v = location.hash.replace('#', '').split('=')[0];   // #stock=600519 → stock
-    if (RENDER[v] && v !== S.view) show(v);
+    var raw = location.hash.replace('#', '');
+    var v = raw.split('=')[0];                              // #stock=600519 → stock
+    if (!RENDER[v]) return;
+    if (v !== S.view) { show(v); return; }
+    /* 同一视图换了参数（#stock=A → #stock=B，含浏览器前进后退）时 hashchange 也会触发，
+       但上面那条 v !== S.view 不成立。此时让视图重读一遍 hash，否则页面还停在旧标的。 */
+    if (raw.indexOf('=') >= 0) RENDER[v]();
   });
 
   /* ---------------- 交互绑定 ---------------- */

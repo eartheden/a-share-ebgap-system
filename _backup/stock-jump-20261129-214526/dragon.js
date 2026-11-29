@@ -1,0 +1,717 @@
+/* ============================================================
+   龙头战法 · 短线情绪决策终端  (dragon.js)
+   ------------------------------------------------------------
+   按决策顺序一屏排布：温度 → 主线 → 梯队 → 个股，且逐级联动。
+   数据：东财涨停池（连板/封单/炸板/行业）+ 腾讯全市场（涨跌分布/报价）。
+   对外接口：window.EB_DRAGON
+   ============================================================ */
+(function () {
+  'use strict';
+
+  var S = {
+    loaded: false, loading: false,
+    series: [], picks: [], meta: null, overview: null, watch: null, error: null,
+    showAllRisk: false, sector: null, board: null,
+    trendDay: null, trendStage: null
+  };
+
+  function el(id) { return document.getElementById(id); }
+  function $(id) { return document.getElementById(id); }
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+  function fx(v, d) { var n = Number(v); return isFinite(n) ? n.toFixed(d == null ? 2 : d) : '—'; }
+  function pct(v) { var n = Number(v); return isFinite(n) ? (n > 0 ? '+' : '') + n.toFixed(2) + '%' : '—'; }
+  function api(path, body) {
+    var opt = { cache: 'no-store' };
+    if (body !== undefined) {
+      opt.method = 'POST';
+      opt.headers = { 'Content-Type': 'application/json' };
+      opt.body = JSON.stringify(body);
+    }
+    return fetch(path, opt).then(function (r) { return r.json(); });
+  }
+
+  var EMOTION_CLS = { '冰点': 'ice', '启动': 'start', '发酵': 'ferment', '高潮': 'peak', '退潮': 'ebb' };
+  var STAGE_TIP = { '冰点': '轻仓试错', '启动': '首板启动', '发酵': '跟随主线', '高潮': '只减不加', '退潮': '空仓观望' };
+
+  /* ---------------- 骨架 ---------------- */
+  function render() {
+    var v = el('v-dragon');
+    if (!v) return;
+    if (!v.dataset.built) {
+      v.innerHTML =
+        '<div class="dg-head">' +
+        '<div><h1>龙头战法</h1><p class="dg-sub">温度 → 主线 → 梯队 → 定版清单 → 次日回验 · 决策闭环</p></div>' +
+        '<button class="dg-btn main" id="dg-gen">生成今日清单</button>' +
+        '</div>' +
+        '<div class="dg-temp" id="dg-temp"></div>' +
+        '<div class="dg-analog" id="dg-analog"></div>' +
+        '<div class="dg-main">' +
+        '<section class="dg-card dg-sec-card"><div class="dg-card-h">' +
+        '<h2>主线板块 · RPS</h2><span id="dg-sec-meta">点选筛选候选</span></div>' +
+        '<div id="dg-sectors" class="dg-sectors"></div></section>' +
+        '<section class="dg-card dg-tr-card"><div class="dg-card-h">' +
+        '<h2>近 10 日数据矩阵</h2><span>每天一行 · 红绿渐变</span></div>' +
+        '<div id="dg-trend" class="dg-trend"></div></section>' +
+        '</div>' +
+        '<section class="dg-card dg-lad-card"><div class="dg-card-h">' +
+        '<h2>连板天梯</h2><span>点层筛选候选</span></div>' +
+        '<div id="dg-ladder-h" class="dg-ladder-h"></div></section>' +
+        '<section class="dg-card dg-watch-card"><div class="dg-card-h">' +
+        '<h2>明日关注 · 定版回验</h2>' +
+        '<button type="button" class="dg-btn mini" id="dg-seal">定版明日清单</button></div>' +
+        '<div id="dg-watch" class="dg-watch"></div></section>' +
+        '<section class="dg-card"><div class="dg-card-h">' +
+        '<h2>候选清单</h2><span id="dg-pick-meta"></span></div>' +
+        '<div id="dg-picks" class="dg-picks"></div></section>';
+
+      v.dataset.built = '1';
+      /* 一次委托，paintPicks 重建 DOM 也不会重复绑定 */
+      v.addEventListener('click', function (e) {
+        var b;
+        if ((b = e.target.closest('#dg-gen'))) { generate(); return; }
+        if ((b = e.target.closest('[data-sec]'))) {
+          var s = b.getAttribute('data-sec');
+          S.sector = (S.sector === s ? null : s); paint(); return;
+        }
+        if ((b = e.target.closest('[data-lad]'))) {
+          var n = Number(b.getAttribute('data-lad'));
+          S.board = (S.board === n ? null : n); paint(); return;
+        }
+        if (e.target.closest('#dg-seal')) { sealWatch(); return; }
+        if ((b = e.target.closest('[data-day]'))) {
+          var day = b.getAttribute('data-day');
+          S.trendDay = (S.trendDay === day ? null : day);
+          S.trendStage = null;
+          paintTrend(); paintTrendDetail(); return;
+        }
+        if ((b = e.target.closest('[data-stage]'))) {
+          var st = b.getAttribute('data-stage');
+          S.trendStage = (S.trendStage === st ? null : st);
+          S.trendDay = null;
+          paintTrend(); paintTrendDetail(); return;
+        }
+        if (e.target.closest('#dg-risk-toggle')) {
+          S.showAllRisk = !S.showAllRisk; paintPicks(); return;
+        }
+        if (e.target.closest('#dg-clear-filter')) {
+          S.sector = null; S.board = null; paint(); return;
+        }
+        if ((b = e.target.closest('[data-code]'))) {
+          var p1 = S.picks.filter(function (x) { return x.code === b.dataset.code; })[0];
+          if (p1) buyOne(p1, b);
+          return;
+        }
+        if ((b = e.target.closest('[data-detail]'))) {
+          var p2 = S.picks.filter(function (x) { return x.code === b.getAttribute('data-detail'); })[0];
+          if (p2) openDetail(p2);
+        }
+      });
+    }
+    paint();
+    if (!S.loaded) load();
+  }
+
+  /* ---------------- 取数 ---------------- */
+  function load() {
+    if (S.loading) return;
+    S.loading = true;
+    Promise.all([
+      api('/api/dragon/overview'),
+      api('/api/dragon/watch'),
+      api('/api/dragon/emotion?days=15'),
+      api('/api/dragon/list')
+    ]).then(function (r) {
+      S.overview = r[0] && r[0].ok ? r[0] : null;
+      S.watch = r[1] && r[1].ok ? r[1] : null;
+      S.series = (r[2] && r[2].series) || [];
+      S.picks = (r[3] && r[3].picks) || [];
+      S.loaded = true; S.error = null;
+      paint();
+    }).catch(function (e) {
+      S.error = e && e.message || '加载失败'; S.loaded = true; paint();
+    }).then(function () { S.loading = false; });
+  }
+
+  function generate() {
+    var btn = $('dg-gen');
+    if (!btn) return;
+    btn.disabled = true;
+    btn.textContent = S.meta ? '生成中…' : '首次生成 · 补齐历史中…';
+    api('/api/dragon/snapshot', {}).then(function (res) {
+      if (!res || !res.ok) throw new Error((res && res.error) || '生成失败');
+      S.meta = res;
+      S.picks = res.picks || [];
+      return Promise.all([
+        api('/api/dragon/overview'),
+        api('/api/dragon/watch'),
+        api('/api/dragon/emotion?days=15'),
+        api('/api/dragon/seal', { top: 5 })
+      ]);
+    }).then(function (r) {
+      S.overview = r[0] && r[0].ok ? r[0] : S.overview;
+      S.watch = r[1] && r[1].ok ? r[1] : S.watch;
+      S.series = (r[2] && r[2].series) || S.series;
+      S.sealed = r[3] && r[3].ok ? r[3] : null;
+      S.loaded = true; S.error = null; paint();
+    }).catch(function (e) {
+      S.error = e && e.message || '生成失败'; paint();
+    }).then(function () {
+      btn.disabled = false; btn.textContent = '生成今日清单';
+    });
+  }
+
+  function sealWatch() {
+    var btn = $('dg-seal');
+    if (!btn) return;
+    btn.disabled = true; btn.textContent = '定版中…';
+    api('/api/dragon/seal', { top: 5 }).then(function (res) {
+      if (!res || !res.ok) throw new Error((res && res.error) || '定版失败');
+      return api('/api/dragon/watch');
+    }).then(function (res) {
+      S.watch = res && res.ok ? res : S.watch;
+      paint();
+    }).catch(function (e) {
+      S.error = e && e.message || '定版失败'; paint();
+    }).then(function () {
+      btn.disabled = false; btn.textContent = '定版明日清单';
+    });
+  }
+
+  /* ---------------- 绘制 ---------------- */
+  function paint() {
+    if (!$('dg-temp')) return;
+    paintTemperature();
+    paintAnalog();
+    paintSectors();
+    paintMatrix();
+    paintLadderH();
+    paintWatch();
+    paintPicks();
+  }
+
+  var TEMP_STAGES = ['冰点', '启动', '发酵', '高潮', '过热', '退潮'];
+
+  /* 情绪温度：0–100 的单一刻度 + 六阶段定位，替代原来五个孤立的 KPI 卡 */
+  function paintTemperature() {
+    var box = $('dg-temp'); if (!box) return;
+    var ov = S.overview || {}, m = ov.market || {}, y = ov.yesterday || {};
+    var t = ov.temperature != null ? Number(ov.temperature) : null;
+    var stage = ov.stage || '—';
+    var cls = TEMP_STAGES.indexOf(stage) >= 0 ? 's' + TEMP_STAGES.indexOf(stage) : '';
+    box.innerHTML =
+      '<div class="dg-temp-l"><b class="' + cls + '">' + (t != null ? fx(t, 1) : '—') + '</b>' +
+      '<span>情绪温度</span></div>' +
+      '<div class="dg-temp-m">' +
+        '<div class="dg-temp-track"><i class="' + cls + '" style="width:' + (t || 0).toFixed(1) + '%"></i></div>' +
+        '<div class="dg-temp-stages">' + TEMP_STAGES.map(function (s, i) {
+          return '<span class="' + (s === stage ? 'on s' + i : '') + '">' + s + '</span>';
+        }).join('') + '</div>' +
+      '</div>' +
+      '<div class="dg-temp-r">' +
+        '<span>涨停 <b class="up">' + (m.limit_up != null ? m.limit_up : '—') + '</b></span>' +
+        '<span>跌停 <b class="dn">' + (m.limit_down != null ? m.limit_down : '—') + '</b></span>' +
+        '<span>炸板率 <b>' + (m.broken_rate != null ? fx(m.broken_rate, 1) + '%' : '—') + '</b></span>' +
+        '<span>晋级率 <b>' + (ov.promotion != null ? fx(ov.promotion, 1) + '%' : '—') + '</b></span>' +
+        '<span>昨涨停今日 <b class="' + (y.avg_pct >= 0 ? 'up' : 'dn') + '">' +
+          (y.ok ? pct(y.avg_pct) : '—') + '</b></span>' +
+      '</div>';
+  }
+
+  /* 同景矩阵：当前"阶段 + 连续第几天"在历史上对应什么样的次日。
+     短线真正要的不是"今天多少度"，而是"上次这个位置之后怎么走的"。 */
+  function paintAnalog() {
+    var box = $('dg-analog'); if (!box) return;
+    var a = (S.overview && S.overview.analog) || {};
+    if (!a.ok || !a.current) { box.hidden = true; box.innerHTML = ''; return; }
+    var c = a.current;
+    var warn = c.n < 2 ? '<span class="dg-awarn">样本过少，仅供参考</span>' : '';
+    box.innerHTML = '<b>同景</b>' +
+      '<span class="dg-a-stage">' + esc(a.stage) + ' 第 ' + a.streak + ' 天</span>' +
+      '<span>历史出现 <b>' + c.n + '</b> 次</span>' +
+      '<span>次日温度 <b class="' + (c.avg_temp_delta >= 0 ? 'up' : 'dn') + '">' +
+        (c.avg_temp_delta >= 0 ? '+' : '') + fx(c.avg_temp_delta, 1) + '</b></span>' +
+      '<span>次日涨停 <b class="' + (c.avg_lu_delta >= 0 ? 'up' : 'dn') + '">' +
+        (c.avg_lu_delta >= 0 ? '+' : '') + fx(c.avg_lu_delta, 1) + '</b></span>' +
+      '<span>升温概率 <b>' + fx(c.up_rate, 0) + '%</b></span>' + warn;
+    box.hidden = false;
+  }
+
+  /* 近 10 日数据矩阵：一行一天，红绿深浅表示强弱——比三张单日图更能看趋势 */
+  function paintMatrix() {
+    var box = $('dg-trend'); if (!box) return;
+    var rows = S.overview && S.overview.matrix ? S.overview.matrix : (S.series || []).slice(-10);
+    if (!rows.length) {
+      box.innerHTML = '<div class="dg-trend-empty"><b>等待历史数据</b>点「生成今日清单」补齐最近交易日</div>';
+      return;
+    }
+    var defs = [
+      { k: 'limit_up', n: '涨停', max: 150 },
+      { k: 'limit_down', n: '跌停', max: 40, rev: true },
+      { k: 'max_board', n: '最高板', max: 8 },
+      { k: 'broken_rate', n: '炸板率', max: 60, rev: true },
+      { k: 'temperature', n: '温度', max: 100 }
+    ];
+    box.innerHTML = '<div class="dg-mx-scroll"><table class="dg-mx"><thead><tr><th>日期</th>' +
+      defs.map(function (d) { return '<th>' + d.n + '</th>'; }).join('') +
+      '<th>阶段</th></tr></thead><tbody>' +
+      rows.map(function (r) {
+        var cells = defs.map(function (d) {
+          var v = r[d.k];
+          if (v == null) return '<td class="na">—</td>';
+          var ratio = Math.max(0, Math.min(1, Number(v) / d.max));
+          var warm = d.rev ? (1 - ratio) : ratio;
+          var bg = warm >= 0.5
+            ? 'rgba(255,107,129,' + ((warm - 0.5) * 0.5).toFixed(2) + ')'
+            : 'rgba(0,229,160,' + ((0.5 - warm) * 0.45).toFixed(2) + ')';
+          return '<td style="background:' + bg + '">' + (d.k === 'broken_rate' || d.k === 'temperature' ? fx(v, 1) : v) + '</td>';
+        }).join('');
+        var st = r.stage || r.emotion || '—';
+        var si = TEMP_STAGES.indexOf(st);
+        return '<tr><td class="dt">' + esc(String(r.date).slice(5)) + '</td>' + cells +
+          '<td class="' + (si >= 0 ? 's' + si : '') + '">' + esc(st) + '</td></tr>';
+      }).join('') + '</tbody></table></div>';
+  }
+
+  /* 定版清单 + 次日回验：命中率是可信度的唯一证明 */
+  function paintWatch() {
+    var box = $('dg-watch'); if (!box) return;
+    var w = S.watch || {}, rows = w.picks || [], st = w.stats || {};
+    var btn = $('dg-seal');
+    if (btn) btn.textContent = rows.length && rows[0].sealed ? '已定版 · 不再修改' : '定版明日清单';
+    if (!rows.length) {
+      box.innerHTML = '<p class="dg-empty">还没有定版清单。生成今日清单后点「定版明日清单」，次日自动回验</p>';
+      return;
+    }
+    var statHtml = st.count
+      ? '<div class="dg-wstat"><span>个股命中 <b>' + fx(st.stock_rate, 0) + '%</b></span>' +
+        '<span>方向命中 <b>' + fx(st.dir_rate, 0) + '%</b></span>' +
+        '<span>次日均涨 <b class="' + (st.avg_next >= 0 ? 'up' : 'dn') + '">' + pct(st.avg_next) + '</b></span>' +
+        '<span>追买高点 <b>' + pct(st.avg_high) + '</b></span>' +
+        '<span>样本 ' + st.count + ' 只</span></div>'
+      : '<div class="dg-wstat muted">已定版 ' + rows.length + ' 只 · 次日收盘后自动回验命中率</div>';
+    box.innerHTML = statHtml +
+      '<table class="dg-wtable"><thead><tr><th>定版日</th><th>标的</th><th>板块</th>' +
+      '<th>评分</th><th>连板</th><th>次日</th><th>追买高点</th><th>命中</th></tr></thead><tbody>' +
+      rows.map(function (p) {
+        var hit = p.hit_stock == null ? '<span class="dg-na">待验</span>'
+          : (p.hit_stock ? '<span class="dg-hit">命中</span>' : '<span class="dg-miss">未中</span>');
+        return '<tr><td>' + esc(String(p.date).slice(5)) + '</td>' +
+          '<td><b>' + esc(p.name) + '</b><br><span class="dg-code">' + esc(p.code) + '</span></td>' +
+          '<td>' + esc(p.ind || '—') + '</td><td>' + fx(p.score, 0) + '</td>' +
+          '<td>' + (Number(p.board_num) > 1 ? p.board_num + ' 板' : '首板') + '</td>' +
+          '<td class="' + (p.next_pct >= 0 ? 'up' : 'dn') + '">' +
+            (p.next_pct == null ? '—' : pct(p.next_pct)) + '</td>' +
+          '<td>' + (p.next_high_pct == null ? '—' : pct(p.next_high_pct)) + '</td>' +
+          '<td>' + hit + '</td></tr>';
+      }).join('') + '</tbody></table>';
+  }
+
+  /* 市场温度带：同花顺的"一眼看清今天" + 雪球的"广度与赚钱效应" */
+  function paintTape() {
+    var box = $('dg-tape'); if (!box) return;
+    var ov = S.overview || {}, m = ov.market || {}, y = ov.yesterday || {};
+    var emo = (S.meta && S.meta.emotion) || (S.series[0] && S.series[0].emotion) || '—';
+    var d = m.dist || {};
+    var up = (d.limitUp || 0) + (d.gt7 || 0) + (d['5to7'] || 0) + (d['2to5'] || 0) + (d['0to2'] || 0);
+    var dn = (d['0to2dn'] || 0) + (d['2to5dn'] || 0) + (d['5to7dn'] || 0) +
+             (d.lt7dn || 0) + (d.limitDown || 0);
+    var upW = up / Math.max(1, up + dn + (d.flat || 0)) * 100;
+
+    var yestHtml = y.ok
+      ? '<div class="dg-tape-y ' + (y.avg_pct >= 0 ? 'up' : 'dn') + '" title="' + esc(y.date) +
+        ' 涨停股今日表现 · 样本 ' + y.count + ' 只">' +
+        '<i>昨涨停今日</i><b>' + pct(y.avg_pct) + '</b>' +
+        '<span>胜率 ' + fx(y.win_rate, 0) + '% · 再板 ' + (y.limit_again || 0) + '</span></div>'
+      : '<div class="dg-tape-y"><i>昨涨停今日</i><b>—</b><span>等待历史快照</span></div>';
+
+    box.innerHTML =
+      '<div class="dg-tape-e ' + (EMOTION_CLS[emo] || '') + '">' +
+        '<b>' + esc(emo) + '</b><span>' + esc(STAGE_TIP[emo] || '') + '</span></div>' +
+      '<div class="dg-tape-i"><i>涨停</i><b class="up">' + (m.limit_up != null ? m.limit_up : '—') + '</b></div>' +
+      '<div class="dg-tape-i"><i>跌停</i><b class="dn">' + (m.limit_down != null ? m.limit_down : '—') + '</b></div>' +
+      '<div class="dg-tape-i"><i>炸板率</i><b>' + (m.broken_rate != null ? fx(m.broken_rate, 1) + '%' : '—') + '</b></div>' +
+      '<div class="dg-tape-i"><i>最高板</i><b>' + ((S.meta && S.meta.max_board) ||
+        ((S.series[0] && S.series[0].max_board) || 0)) + ' 板</b></div>' +
+      '<div class="dg-tape-b" title="上涨 ' + up + ' · 下跌 ' + dn + '">' +
+        '<div class="dg-tape-b-lab"><i>广度</i><span>涨 ' + up.toFixed(0) + ' / 跌 ' + dn.toFixed(0) + '</span></div>' +
+        '<div class="dg-tape-b-track"><i style="width:' + upW.toFixed(1) + '%"></i></div></div>' +
+      yestHtml;
+  }
+
+  /* 行业热力：点选后筛清单。数据来自东财涨停池 hybk，不是上市板分类。 */
+  function paintSectors() {
+    var box = $('dg-sectors'); if (!box) return;
+    var secs = (S.overview && S.overview.rps) || (S.overview && S.overview.sectors) || [];
+    var meta = $('dg-sec-meta');
+    if (meta) meta.textContent = S.sector ? '已选 ' + S.sector + ' · 再点取消' : 'RPS5 / RPS20 · 点选筛选';
+    if (!secs.length) {
+      box.innerHTML = '<p class="dg-empty">暂无行业数据，点「生成今日清单」</p>';
+      return;
+    }
+    box.innerHTML = secs.map(function (s) {
+      var on = S.sector === s.name;
+      var r5 = s.rps5 != null ? s.rps5 : 0;
+      var r20 = s.rps20 != null ? s.rps20 : 0;
+      return '<button type="button" class="dg-sec' + (on ? ' on' : '') + '" data-sec="' + esc(s.name) +
+        '" title="' + esc(s.name) + ' · RPS5 ' + fx(r5, 0) + ' · RPS20 ' + fx(r20, 0) +
+        ' · 5日涨停 ' + (s.lu5 != null ? s.lu5 : s.lu || 0) + '">' +
+        '<span class="dg-sec-n">' + esc(s.name) + '</span>' +
+        '<span class="dg-rps-track"><i style="width:' + Math.max(4, r5) + '%"></i>' +
+        '<i class="slow" style="width:' + Math.max(4, r20) + '%"></i></span>' +
+        '<b>' + fx(r5, 0) + '</b><em>' + fx(r20, 0) + '</em></button>';
+    }).join('');
+  }
+
+  /* 情绪趋势：涨停家数柱状 + 阶段色，样本不足时明说 */
+  var TREND_COLOR = { '冰点': '#85B7EB', '启动': '#5DCAA5', '发酵': '#FAC775', '高潮': '#F09595', '退潮': '#B4B2A9' };
+  var STAGE_NOTE = {
+    '冰点': '涨停稀少、高度被压，轻仓试错，别急着追板。',
+    '启动': '首板开始活跃，观察有没有能连续封板的方向。',
+    '发酵': '主线逐渐清晰，跟随资金最集中的板块做接力。',
+    '高潮': '连板高度和涨停数同时冲顶，只减不加，防止高位接盘。',
+    '退潮': '跌停或炸板失控，空仓观望比抄底更重要。'
+  };
+
+  function trendFoot(arr, hint) {
+    return '<div class="dg-trend-foot"><span>' + esc(arr[0].date) + '</span>' +
+      '<span>' + esc(hint) + '</span><span>' + esc(arr[arr.length - 1].date) + '</span></div>';
+  }
+  function trendMax(arr) {
+    return Math.max.apply(null, arr.map(function (d) { return d.limit_up || 0; }).concat([1]));
+  }
+
+  /* 视图一：趋势线。连续变化比柱子更容易看出拐点，
+     数据点颜色仍是情绪阶段，点任意一点展开当天详情。 */
+  function trendLine(arr) {
+    var W = 600, H = 110, top = 12, bot = 10;
+    var max = trendMax(arr), step = W / Math.max(1, arr.length - 1);
+    var pts = arr.map(function (d, i) {
+      return { x: i * step, y: top + (H - top - bot) * (1 - (d.limit_up || 0) / max), d: d };
+    });
+    var path = pts.map(function (p, i) {
+      return (i ? 'L' : 'M') + p.x.toFixed(1) + ',' + p.y.toFixed(1);
+    }).join(' ');
+    var area = path + ' L' + W + ',' + H + ' L0,' + H + ' Z';
+    var sel = null;
+    pts.forEach(function (p) { if (p.d.date === S.trendDay) sel = p; });
+    var dots = pts.map(function (p) {
+      var on = p.d.date === S.trendDay;
+      return '<circle cx="' + p.x.toFixed(1) + '" cy="' + p.y.toFixed(1) + '" r="' +
+        (on ? 4.2 : 2.2) + '" fill="' + (TREND_COLOR[p.d.emotion] || '#888780') +
+        '" stroke="#0c1220" stroke-width="1"/>';
+    }).join('');
+    var hits = pts.map(function (p) {
+      return '<rect class="dg-hit" data-day="' + esc(p.d.date) + '" x="' +
+        (p.x - step / 2).toFixed(1) + '" y="0" width="' + step.toFixed(1) +
+        '" height="' + H + '" fill="transparent"/>';
+    }).join('');
+    return '<div class="dg-line-wrap"><svg viewBox="0 0 ' + W + ' ' + H +
+      '" preserveAspectRatio="none">' +
+      '<defs><linearGradient id="dgTrendGrad" x1="0" y1="0" x2="0" y2="1">' +
+      '<stop offset="0%" stop-color="#ff6b81" stop-opacity=".30"/>' +
+      '<stop offset="100%" stop-color="#ff6b81" stop-opacity="0"/></linearGradient></defs>' +
+      '<path d="' + area + '" fill="url(#dgTrendGrad)"/>' +
+      '<path d="' + path + '" fill="none" stroke="#ff6b81" stroke-width="2" stroke-linejoin="round"/>' +
+      dots +
+      (sel ? '<line x1="' + sel.x.toFixed(1) + '" y1="0" x2="' + sel.x.toFixed(1) +
+        '" y2="' + H + '" stroke="#7dd3fc" stroke-dasharray="3 3" stroke-width="1"/>' : '') +
+      hits + '</svg></div>' + trendFoot(arr, '涨停家数 · 点任意点看详情');
+  }
+
+  /* 视图二：情绪带。等宽色格，颜色=阶段、高度=涨停强度，
+     一眼看出"哪几天是高潮、连着几天退潮"——柱图表达不了这个。 */
+  function trendStrip(arr) {
+    var max = trendMax(arr);
+    return '<div class="dg-strip">' + arr.map(function (d) {
+      var on = S.trendDay === d.date;
+      var c = TREND_COLOR[d.emotion] || '#888780';
+      return '<button type="button" class="dg-strip-c' + (on ? ' on' : '') +
+        '" data-day="' + esc(d.date) + '" style="--sc:' + c +
+        '" title="' + esc(d.date) + ' · ' + esc(d.emotion || '') + ' · 涨停 ' + (d.limit_up || 0) + '">' +
+        '<span class="dg-strip-bar" style="height:' + Math.max(10, (d.limit_up || 0) / max * 100).toFixed(0) + '%"></span>' +
+        '<b>' + (d.limit_up || 0) + '</b><em>' + esc(String(d.date).slice(5)) + '</em></button>';
+    }).join('') + '</div>' + trendFoot(arr, '色块=情绪阶段 · 高度=涨停家数 · 点击看详情');
+  }
+
+  /* 视图三：柱状（原版），保留作为量纲最直观的对照 */
+  function trendBars(arr) {
+    var max = trendMax(arr);
+    return '<div class="dg-bars">' + arr.map(function (d) {
+      var h = Math.round((d.limit_up || 0) / max * 100);
+      var on = S.trendDay === d.date;
+      return '<div class="dg-bar-wrap' + (on ? ' on' : '') + '"><button type="button" class="dg-bar" ' +
+        'data-day="' + esc(d.date) + '" title="' + esc(d.date) + ' · 涨停 ' + (d.limit_up || 0) +
+        ' · ' + esc(d.emotion || '') + '" style="height:' + Math.max(4, h) +
+        '%;background:' + (TREND_COLOR[d.emotion] || '#888780') + '"></button></div>';
+    }).join('') + '</div>' + trendFoot(arr, '涨停家数 · 颜色=情绪阶段 · 点击看详情');
+  }
+
+  function trendStages(arr) {
+    var cur = (S.meta && S.meta.emotion) || (S.series[0] && S.series[0].emotion) || '';
+    return '<div class="dg-stages">' + ['冰点', '启动', '发酵', '高潮', '退潮'].map(function (s) {
+      var days = arr.filter(function (d) { return d.emotion === s; });
+      var avg = days.length ? Math.round(days.reduce(function (a, d) {
+        return a + (d.limit_up || 0); }, 0) / days.length) : 0;
+      return '<button type="button" class="dg-st' + (s === cur ? ' on ' + (EMOTION_CLS[s] || '') : '') +
+        (S.trendStage === s ? ' sel' : '') + '" data-stage="' + s +
+        '" title="近 ' + arr.length + ' 日出现 ' + days.length + ' 天 · 平均涨停 ' + avg + ' 家">' +
+        s + '<small>' + esc(STAGE_TIP[s]) + '</small></button>';
+    }).join('') + '</div>';
+  }
+
+  function paintTrend() {
+    var box = $('dg-trend'); if (!box) return;
+    document.querySelectorAll('[data-tv]').forEach(function (b) {
+      b.classList.toggle('on', b.getAttribute('data-tv') === S.trendView);
+    });
+    var arr = trendData();
+    if (arr.length < 3) {
+      box.innerHTML = '<div class="dg-trend-empty"><b>样本累积中 · ' + arr.length + ' / 3 天</b>' +
+        '点「生成今日清单」会自动补齐最近 15 个交易日</div>';
+      return;
+    }
+    box.innerHTML = (S.trendView === 'strip' ? trendStrip(arr)
+      : S.trendView === 'bar' ? trendBars(arr) : trendLine(arr)) + trendStages(arr);
+  }
+
+  function trendData() { return S.series.slice().reverse(); }
+
+  function tdItem(k, v) {
+    return '<div><i>' + esc(k) + '</i><b>' + esc(v) + '</b></div>';
+  }
+
+  /* 点柱子/数据点/阶段块后，在卡内展开详情——不弹窗，不遮挡清单 */
+  function paintTrendDetail() {
+    var box = $('dg-trend-detail'); if (!box) return;
+    if (S.trendStage) {
+      var st = S.trendStage;
+      var days = trendData().filter(function (d) { return d.emotion === st; });
+      var avgLu = days.length ? Math.round(days.reduce(function (a, d) {
+        return a + (d.limit_up || 0); }, 0) / days.length) : 0;
+      var avgBoard = days.length ? (days.reduce(function (a, d) {
+        return a + (d.max_board || 0); }, 0) / days.length).toFixed(1) : '0';
+      box.innerHTML =
+        '<div class="dg-td-h"><b>' + esc(st) + '</b><span>近 ' + trendData().length + ' 日回溯</span>' +
+        '<button type="button" class="dg-td-x" data-stage="' + esc(st) + '">收起</button></div>' +
+        '<div class="dg-td-grid">' + tdItem('出现天数', days.length + ' 天') +
+        tdItem('平均涨停', avgLu + ' 家') + tdItem('平均最高板', avgBoard + ' 板') +
+        tdItem('操作提示', STAGE_TIP[st] || '') + '</div>' +
+        '<p class="dg-td-note">' + esc(STAGE_NOTE[st] || '') + '</p>';
+      box.hidden = false;
+      return;
+    }
+    if (!S.trendDay) { box.hidden = true; box.innerHTML = ''; return; }
+    var d = S.series.filter(function (x) { return x.date === S.trendDay; })[0];
+    if (!d) { box.hidden = true; box.innerHTML = ''; return; }
+    var ladder = [];
+    if (d.board_ladder) {
+      try { ladder = JSON.parse(d.board_ladder) || []; } catch (e) { ladder = []; }
+    }
+    var ladText = ladder.map(function (x) {
+      if (x && x.board != null && x.n) return (Number(x.board) <= 1 ? '首板' : x.board + '板') + '×' + x.n;
+      return '';
+    }).filter(Boolean).join(' · ');
+    box.innerHTML =
+      '<div class="dg-td-h"><b>' + esc(d.date) + '</b>' +
+      '<span class="dg-td-emo ' + (EMOTION_CLS[d.emotion] || '') + '">' + esc(d.emotion || '—') +
+      ' · ' + esc(STAGE_TIP[d.emotion] || '') + '</span>' +
+      '<button type="button" class="dg-td-x" data-day="' + esc(d.date) + '">收起</button></div>' +
+      '<div class="dg-td-grid">' +
+      tdItem('涨停', (d.limit_up != null ? d.limit_up : '—') + ' 家') +
+      tdItem('跌停', (d.limit_down != null ? d.limit_down : '—') + ' 家') +
+      tdItem('最高连板', (d.max_board || 0) + ' 板') +
+      tdItem('炸板率', d.broken_rate != null ? fx(d.broken_rate, 1) + '%' : '—') +
+      tdItem('涨跌比', d.up_ratio != null ? fx(d.up_ratio, 1) + '%' : '—') +
+      /* 历史回补拿不到成交额，落库是 0；显示 0 亿会被误读成真的零成交 */
+      tdItem('两市成交', d.amount > 0 ? fx(d.amount, 0) + ' 亿' : '—') +
+      '</div>' +
+      (ladText ? '<div class="dg-td-ladder">连板梯队 ' + esc(ladText) + '</div>' : '') +
+      '<p class="dg-td-note">' + esc(STAGE_NOTE[d.emotion] || '') + '</p>';
+    box.hidden = false;
+  }
+
+  /* 连板天梯：横排可点，点某层筛清单 */
+  function paintLadderH() {
+    var box = $('dg-ladder-h'); if (!box) return;
+    var lad = (S.overview && S.overview.ladder) || [];
+    if (!lad.length && S.meta && S.meta.ladder) lad = S.meta.ladder;
+    if (!lad.length && S.series[0] && S.series[0].board_ladder) {
+      try { lad = JSON.parse(S.series[0].board_ladder) || []; } catch (e) { lad = []; }
+    }
+    lad = (lad || []).filter(function (x) { return (x.n || 0) > 0; });
+    if (!lad.length) { box.innerHTML = '<p class="dg-empty">暂无梯队数据</p>'; return; }
+    box.innerHTML = lad.map(function (x) {
+      var b = Number(x.board) || 0;
+      var on = S.board === b;
+      return '<button type="button" class="dg-lad' + (b >= 3 ? ' hi' : '') + (on ? ' on' : '') +
+        '" data-lad="' + b + '"><span>' + (b <= 1 ? '首板' : b + ' 板') + '</span><b>×' + x.n + '</b></button>';
+    }).join('');
+  }
+
+  /* 涨停原因按代码查同花顺归因表；查不到显示 —，不编造 */
+  function themeOf(code) {
+    var r = (S.overview && S.overview.reasons) || {};
+    return r[code] || '—';
+  }
+
+  function filteredPicks() {
+    return S.picks.filter(function (p) {
+      if (S.sector && p.ind !== S.sector) return false;
+      if (S.board != null && (Number(p.board_num) || 0) !== S.board) return false;
+      return true;
+    });
+  }
+
+  function boardCell(p) {
+    var n = Number(p.board_num) || 0;
+    var known = !(p.board_known === false || p.board_known === 0);
+    if (!n) return '<span class="dg-first">—</span>';
+    var zb = Number(p.zbc) || 0;
+    var zbTag = zb > 0 ? '<span class="dg-zb" title="今日炸板 ' + zb + ' 次">炸' + zb + '</span>' : '';
+    if (!known) {
+      return '<span class="dg-board guess" title="东财池不可用，按历史快照推断">' + n + ' 板?</span>' + zbTag;
+    }
+    if (n >= 3) return '<span class="dg-board hi">' + n + ' 板</span>' + zbTag;
+    if (n === 2) return '<span class="dg-board">2 板</span>' + zbTag;
+    return '<span class="dg-first">首板</span>' + zbTag;
+  }
+
+  function fundCell(p) {
+    if (p.fund == null) return '<span class="dg-na">—</span>';
+    var r = Number(p.fund_ratio);
+    var hasR = isFinite(r) && r > 0;
+    return '<span class="dg-fund" title="封单 / 成交额 = ' + (hasR ? r.toFixed(2) : '—') + ' 倍">' +
+      fx(p.fund, 2) + '<i>亿</i>' +
+      (hasR && r >= 0.5 ? '<span class="dg-ratio">' + fx(r, 1) + '×</span>' : '') + '</span>';
+  }
+
+  function paintPicks() {
+    var box = $('dg-picks'), meta = $('dg-pick-meta');
+    if (!box) return;
+    var rows = filteredPicks();
+    var filtering = !!(S.sector || S.board != null);
+    if (meta) {
+      meta.innerHTML = rows.length + ' 只 · 按分数排序' +
+        (filtering ? ' <button type="button" id="dg-clear-filter" class="dg-clear">清除筛选</button>' : '');
+    }
+    if (!rows.length) {
+      box.innerHTML = '<p class="dg-empty">' +
+        (S.error ? esc(S.error) : (filtering ? '当前筛选没有候选' : '还没有候选，点「生成今日清单」')) + '</p>';
+      return;
+    }
+    function rowHtml(p) {
+      var sc = Number(p.score) || 0;
+      var cls = sc >= 70 ? 'high' : (sc >= 55 ? 'mid' : 'low');
+      var risk = p.flag === 'risk';
+      return '<tr' + (risk ? ' class="dg-risk-row"' : '') + '>' +
+        '<td><span class="dg-score ' + (risk ? 'low' : cls) + '">' + fx(sc, 0) + '</span></td>' +
+        '<td><button type="button" class="dg-name" data-detail="' + esc(p.code) +
+          '" title="查看分时与 K 线"><b>' + esc(p.name) + '</b><br><span class="dg-code">' +
+          esc(p.code) + '</span></button></td>' +
+        '<td>' + boardCell(p) + '</td>' +
+        '<td>' + fundCell(p) + '</td>' +
+        '<td>' + esc(p.ind || '—') + '</td>' +
+        '<td class="dg-theme" title="' + esc(themeOf(p.code)) + '">' + esc(themeOf(p.code)) + '</td>' +
+        '<td class="dg-up">' + pct(p.pct) + '</td>' +
+        '<td class="' + (risk ? 'dg-out' : '') + '">' +
+          (p.inflow == null ? '—' : fx(p.inflow, 2) + ' 亿') + '</td>' +
+        '<td class="dg-reason">' + esc(p.reason) + '</td>' +
+        '<td><button class="dg-btn mini" data-code="' + esc(p.code) + '">虚拟买入</button></td>' +
+        '</tr>';
+    }
+    var head = '<table class="dg-table"><thead><tr>' +
+      '<th class="c-score">评分</th><th class="c-name">名称 / 代码</th>' +
+      '<th class="c-board">连板</th><th class="c-fund">封单</th>' +
+      '<th class="c-ind">行业</th><th class="c-theme">题材 / 涨停原因</th>' +
+      '<th class="c-pct">涨幅<sup title="低价股按分取整，实际涨幅可能略超 10%">?</sup></th>' +
+      '<th class="c-inflow">主力资金</th><th>入选理由</th><th class="c-act"></th>' +
+      '</tr></thead><tbody>';
+    var picks = rows.filter(function (p) { return p.flag !== 'risk'; });
+    var risks = rows.filter(function (p) { return p.flag === 'risk'; });
+    var RISK_HEAD = 8;
+    var risksShown = S.showAllRisk ? risks : risks.slice(0, RISK_HEAD);
+    var html = head + picks.map(rowHtml).join('') + '</tbody></table>';
+    if (risks.length) {
+      html += '<div class="dg-risk-title">涨停但主力净流出 / 炸板严重（' +
+        risks.length + ' 只，不建议追）</div><table class="dg-table"><tbody>' +
+        risksShown.map(rowHtml).join('') + '</tbody></table>';
+      if (risks.length > RISK_HEAD) {
+        html += '<div class="dg-risk-more"><button class="dg-btn mini" id="dg-risk-toggle">' +
+          (S.showAllRisk ? '收起' : '展开全部 ' + risks.length + ' 只') + '</button></div>';
+      }
+    }
+    box.innerHTML = html;
+  }
+
+  function openDetail(p) {
+    if (!window.EB_KLINE) { window.alert('K 线模块未加载，请刷新页面'); return; }
+    window.EB_KLINE.open({
+      code: p.code, name: p.name, days: 300,
+      caption: '前复权 · 龙头战法',
+      info: [
+        { k: '连板', v: (Number(p.board_num) || 0) ? Number(p.board_num) + ' 板' : '首板' },
+        { k: '行业', v: p.ind || '—' },
+        { k: '封单', v: p.fund != null ? fx(p.fund, 2) + ' 亿' : '—' },
+        { k: '封成比', v: p.fund_ratio != null ? fx(p.fund_ratio, 2) + ' ×' : '—' },
+        { k: '首封', v: p.fbt || '—' },
+        { k: '炸板', v: p.zbc != null ? Number(p.zbc) + ' 次' : '—' },
+        { k: '评分', v: fx(p.score, 0) },
+        { k: '入选理由', v: p.reason || '—' }
+      ]
+    });
+  }
+
+  function buyOne(p, btn) {
+    if (!window.EB_PAPER || typeof EB_PAPER.buy !== 'function') {
+      window.alert('虚拟持仓模块未加载'); return;
+    }
+    if (EB_PAPER.findOpen && EB_PAPER.findOpen(p.code)) {
+      window.alert('「' + p.name + '」已有持仓，不重复开仓'); return;
+    }
+    var price = Number(p.price) || 0;
+    if (!(price > 0)) { window.alert('该股无有效价格'); return; }
+    var stop = +(price * 0.95).toFixed(2);
+    var t1 = +(price * 1.08).toFixed(2);
+    var t2 = +(price * 1.15).toFixed(2);
+    var pick = {
+      code: p.code, name: p.name, ind: p.ind, price: price,
+      plan: { pos: 10, buyLow: +(price * 0.99).toFixed(2), buyHigh: +(price * 1.005).toFixed(2),
+              stop: stop, t1: t1, t2: t2, hold: '短线 1-3 日' }
+    };
+    btn.disabled = true; btn.textContent = '买入中…';
+    try {
+      EB_PAPER.buy(pick);
+      btn.textContent = '已买入';
+      setTimeout(function () { btn.disabled = false; btn.textContent = '虚拟买入'; }, 1200);
+    } catch (e) {
+      btn.disabled = false; btn.textContent = '虚拟买入';
+      window.alert('买入失败：' + (e && e.message || e));
+    }
+  }
+
+  function enter() {
+    render();
+    if (!S.loaded) load();
+  }
+
+  document.addEventListener('eb:view', function (e) {
+    if ((!e.detail || e.detail.view !== 'dragon') && window.EB_KLINE) window.EB_KLINE.close();
+  });
+
+  window.EB_DRAGON = {
+    render: render, enter: enter,
+    state: S,
+    reset: function () {
+      S.loaded = false; S.loading = false;
+      S.series = []; S.picks = []; S.meta = null; S.overview = null;
+      S.error = null; S.showAllRisk = false; S.sector = null; S.board = null;
+      S.trendView = 'line'; S.trendDay = null; S.trendStage = null;
+      if (el('dg-tape')) paint();
+    },
+    reload: function () { S.loaded = false; load(); }
+  };
+})();
