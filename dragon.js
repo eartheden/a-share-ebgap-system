@@ -696,22 +696,32 @@
     if (!window.EB_PAPER || typeof EB_PAPER.buy !== 'function') {
       window.alert('虚拟持仓模块未加载'); return;
     }
-    if (EB_PAPER.findOpen && EB_PAPER.findOpen(p.code)) {
-      window.alert('「' + p.name + '」已有持仓，不重复开仓'); return;
+    if (EB_PAPER.findOpen && EB_PAPER.findOpen(p.code, 'dragon')) {
+      window.alert('「' + p.name + '」在龙头战法账本里已有持仓（选股账本仍可另开）'); return;
     }
     var price = Number(p.price) || 0;
     if (!(price > 0)) { window.alert('该股无有效价格'); return; }
+    /* 打板口径：破板 -5% 走人，+8% 减半、+15% 清；持有 1-2 日不恋战。
+       与选股账本的纪律分开算，互不干扰。 */
     var stop = +(price * 0.95).toFixed(2);
     var t1 = +(price * 1.08).toFixed(2);
     var t2 = +(price * 1.15).toFixed(2);
+    /* 涨停信息必须在下单那一刻冻结：行情随时变，复盘要看的是当时的板。 */
+    var meta = {
+      board_num: p.board_num != null ? Number(p.board_num) : p.board,
+      fund: p.fund, amount: p.amount, fund_ratio: p.fund_ratio,
+      zbc: p.zbc, fbt: p.fbt, reason: p.reason,
+      pct: p.pct, turnover: p.turnover, fcap: p.fcap,
+      score: p.score, price: price, ind: p.ind
+    };
     var pick = {
       code: p.code, name: p.name, ind: p.ind, price: price,
       plan: { pos: 10, buyLow: +(price * 0.99).toFixed(2), buyHigh: +(price * 1.005).toFixed(2),
-              stop: stop, t1: t1, t2: t2, hold: '短线 1-3 日' }
+              stop: stop, t1: t1, t2: t2, hold: '打板 1-2 日' }
     };
     btn.disabled = true; btn.textContent = '买入中…';
     try {
-      EB_PAPER.buy(pick);
+      EB_PAPER.buy(pick, { source: 'dragon', meta: meta, hz: 'S' });
       btn.textContent = '已买入';
       setTimeout(function () { btn.disabled = false; btn.textContent = '虚拟买入'; }, 1200);
     } catch (e) {

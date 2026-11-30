@@ -47,10 +47,51 @@
 .pp-btn-danger:hover { border-color: rgba(255, 77, 109, .55); background: rgba(255, 77, 109, .1); color: #ff8fa3; }
 
 /* ---------- 账户概览 ---------- */
-.pp-kpis {
+.pp-kpis, .pp-book-kpis {
   display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px;
   margin-bottom: 14px;
 }
+
+/* ---------- 两套账本分区 ---------- */
+.pp-books { display: flex; flex-direction: column; gap: 20px; }
+.pp-book {
+  padding: 16px 18px 18px; border: 1px solid var(--line); border-radius: 14px;
+  background: linear-gradient(180deg, rgba(29,42,65,.28), rgba(10,16,28,.35));
+}
+.pp-book-h {
+  display: flex; align-items: flex-start; justify-content: space-between; gap: 14px;
+  padding-bottom: 12px; margin-bottom: 14px; border-bottom: 1px solid var(--line);
+}
+.pp-book-h h2 { margin: 0 0 4px; font-size: 15px; font-weight: 650; letter-spacing: -.2px; }
+.pp-book-h p { margin: 0; font-size: 11.5px; color: var(--ink3); line-height: 1.6; }
+.pp-book-n {
+  flex: none; padding: 4px 10px; border: 1px solid var(--line); border-radius: 20px;
+  font-size: 11px; color: var(--ink3); font-variant-numeric: tabular-nums;
+}
+.pp-book-dragon .pp-book-h h2:before {
+  content: ""; display: inline-block; width: 7px; height: 7px; border-radius: 2px;
+  background: var(--pp-up); margin-right: 8px; vertical-align: 2px;
+}
+.pp-book-picker .pp-book-h h2:before {
+  content: ""; display: inline-block; width: 7px; height: 7px; border-radius: 50%;
+  background: var(--acc); margin-right: 8px; vertical-align: 2px;
+}
+.pp-board { color: var(--pp-up); font-weight: 700; }
+.pp-table-dragon .pp-reason { max-width: 190px; }
+.pp-table-dragon .pp-reason span {
+  display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.pp-table-dragon .pp-reason .pp-sub { font-size: 9.5px; color: var(--ink4); }
+.pp-zt {
+  margin: 14px 0; padding: 12px 14px; border: 1px solid var(--line);
+  border-radius: 10px; background: rgba(255,77,109,.04);
+}
+.pp-zt-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px 14px; }
+.pp-zt-grid > div { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.pp-zt-grid i { font-style: normal; font-size: 11px; color: var(--ink3); }
+.pp-zt-grid b { font-family: var(--mono); font-size: 12.5px; font-weight: 650; }
+.pp-zt-reason { margin: 10px 0 0; font-size: 12px; color: var(--ink2); line-height: 1.6; }
+.pp-zt-reason i { font-style: normal; color: var(--ink4); margin-right: 8px; }
 .pp-kpi {
   position: relative; overflow: hidden;
   padding: 14px 15px 13px; border: 1px solid var(--line); border-radius: 12px;
@@ -302,11 +343,12 @@
 
 /* ---------- 响应式 ---------- */
 @media (max-width: 1180px) {
-  .pp-kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .pp-kpis, .pp-book-kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .pp-cols { grid-template-columns: 1fr; }
 }
 @media (max-width: 860px) {
-  .pp-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .pp-kpis, .pp-book-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .pp-zt-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .pp-statgrid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .pp-plan-grid { grid-template-columns: 1fr; }
   .pp-tablewrap { overflow-x: auto; }

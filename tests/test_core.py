@@ -7,6 +7,7 @@
 
 运行：python3 -m unittest discover -s tests -v
 """
+import json
 import os
 import sys
 import tempfile
@@ -42,6 +43,32 @@ class TestDatabase(unittest.TestCase):
         finally:
             store.DB = old
             auth.DB = old
+
+    def test_paper_books_isolated(self):
+        """同一只票可以同时进两套账本；同账本重复买入必须幂等；涨停快照原样落库"""
+        tmp = tempfile.mkdtemp()
+        old = store.DB
+        store.DB = os.path.join(tmp, 'books.db')
+        try:
+            store.db_init()
+            base = dict(code='600519', name='贵州茅台', buy_price=1500.0,
+                        buy_date='2026-11-30', buy_at=1796000000000,
+                        shares=10000, amt=15000000.0, hold='短线 1-3 日')
+            a = store.paper_buy(dict(base, source='picker'), 1)
+            b = store.paper_buy(dict(base, source='dragon',
+                                     meta={'board_num': 3, 'fund': 1.2, 'zbc': 1}), 1)
+            self.assertFalse(a['duplicate'])
+            self.assertFalse(b['duplicate'])
+            self.assertEqual(a['trade']['source'], 'picker')
+            self.assertEqual(b['trade']['source'], 'dragon')
+            again = store.paper_buy(dict(base, source='dragon'), 1)
+            self.assertTrue(again['duplicate'])
+            self.assertEqual(again['trade']['id'], b['trade']['id'])
+            snap = json.loads(b['trade']['meta'])
+            self.assertEqual(snap['board_num'], 3)
+            self.assertEqual(len(store.paper_list(1)), 2)
+        finally:
+            store.DB = old
 
     def test_daily_advice_composite_pk(self):
         """两个会员同一天写建议不能冲突"""

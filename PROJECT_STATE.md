@@ -1,8 +1,8 @@
 # PROJECT_STATE · A股股债利差系统
 
-> 更新：2026-11-30 11:35
-> 当前档位：全团档（模块合并 + 视觉重构）
-> 当前阶段：Phase 4.3 完成，分时图对齐行情软件 + 盘口/成交
+> 更新：2026-11-30 15:40
+> 当前档位：小组档（虚拟持仓双账本改造）
+> 当前阶段：Phase 4.4 完成，虚拟持仓拆分选股/龙头双账本 + 涨停快照
 
 ## ⚠️ 核心发现：报告审错了副本
 报告分析的是 `/Users/liamwang/Desktop/A股股债利差系统`（server.py 1955 行旧版），
@@ -459,6 +459,37 @@ D5 评分因此给到 100 分。已在页面说明里标注口径；若要与东
 
 版本：kline.js v9 / kline.css v5
 证据：`evidence/2026-11-30-intraday/`（改前 / 改后 / 窄容器 三张）
+
+## Phase 4.4 已完成：虚拟持仓拆双账本 + 涨停快照（2026-11-30）
+
+用户原话：「虚拟持仓模块需要改造一下 要分成两个部分一个是选股引擎那边的买入 一个是龙头战法的那边买入龙头战法那边要显示 具体的涨停信息等等 可以参考一下github 上面的成熟方案」。
+
+**GitHub 调研**（WebFetch，MCP github 工具当日 `Unknown MCP connectionId` 不可用）：
+- RQAlpha / VeighNa / QUANTAXIS / Hikyuu 均采用**策略级独立账本 + 统一 NAV**；
+- `astock-paper-trading` 给出信号→风控→订单→成交→NAV 审计链，每个策略独立持仓。
+- 落地取舍：不做完整回测框架（超出需求），只借两条——**按来源隔离账本**、**买入瞬间冻结快照**。
+
+**改动**：
+- `store.py`：`paper_trades` 加 `source`(默认 picker)/`meta`，`_ensure_cols` 迁移；
+  `paper_buy` 支持 source/meta（dict/list 自动 JSON 序列化），幂等改为按 `(user_id, source, code, open)` 判重——
+  同一只票可同时在选股账本与龙头账本各持一笔，互不干扰。
+- `paper.js`：`parseMeta`/`bookOf`/`ztOf`；页面拆成 `.pp-book-picker` 与 `.pp-book-dragon` 两个账本，
+  各自独立 KPI + 表格（`renderBooks`/`renderKpis(st,src)`/`renderTableOnly(st,src)`）；
+  龙头表格多 5 列（连板/封单/炸板/涨停原因/首封）；抽屉新增「涨停快照」区块；空账本带跳转按钮。
+- `dragon.js`：`buyOne` 查重只对龙头账本（`findOpen(code,'dragon')`，选股账本仍可另开）；
+  买入携带 `meta`（board_num/fund/amount/zbc/fbt/reason/pct/turnover/fcap/score/price/ind），
+  并 `EB_PAPER.buy(pick,{source:'dragon',meta:meta,hz:'S'})`。
+- `paper.css`：`.pp-books`/`.pp-book`/龙头红标+选股蓝点/`.pp-table-dragon`/`.pp-board`/`.pp-reason`/`.pp-zt` 等。
+- `index.html`：paper.js v9 / paper.css v6 / dragon.js v11（浏览器实测确认新代码已生效）。
+- `tests/test_core.py`：`test_paper_books_isolated` —— 同票双账本并存、同账本幂等、meta JSON 落库，20 → 21 项。
+
+**实测**（2026-11-30）：
+- 单测 21/21、接口冒烟 19/19。
+- 浏览器：选股账本 21 笔、龙头账本 1 笔，两账本 KPI/表格独立渲染，无破版。
+- 从龙头战法真实买入 300047 天源迪科（id=94，buy_price=10.44）：表格行显示
+  「2 板 / 4.04 亿 / 0 次炸板 / 首封 09:25 / 涨停原因」，抽屉涨停快照 7 字段齐全且标注「买入那一刻冻结」。
+- 证据：`evidence/2026-11-30-paper-books/`（双账本总览、抽屉涨停快照 两张）。
+- 本轮未新增测试数据污染：买入用的是既有测试会话 user_id=1。
 
 ## 下一步（≤3 条）
 1. 决定云端同步时点（用户未答，默认验证稳后再上）

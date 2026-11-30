@@ -194,6 +194,15 @@
     return hi <= 6 ? 'S' : hi <= 40 ? 'M' : 'L';
   }
 
+  /* 涨停快照是下单那一刻的冻结数据，平仓后也不能被行情改写 */
+  function parseMeta(s) {
+    if (!s) return null;
+    if (typeof s === 'object') return s;
+    try { return JSON.parse(s); } catch (e) { return null; }
+  }
+  function bookOf(t) { return t.source === 'dragon' ? 'dragon' : 'picker'; }
+  function ztOf(t, k) { var m = t.meta; return m && m[k] != null ? m[k] : null; }
+
   function fromServer(t) {
     return {
       id: t.id, code: t.code, name: t.name, ind: t.ind,
@@ -204,7 +213,8 @@
       score: t.score, status: t.status, curPrice: t.cur_price,
       closePrice: t.close_price, closeDate: t.close_date, closeAt: t.close_at,
       closeReason: t.close_reason, result: t.result_pct, pnl: t.pnl,
-      hz: t.hz || guessHz(t.hold), note: t.note
+      hz: t.hz || guessHz(t.hold), note: t.note,
+      source: bookOf(t), meta: parseMeta(t.meta)
     };
   }
   function toServer(p) {
@@ -214,7 +224,8 @@
       shares: p.shares, amt: p.amt,
       suggest_low: p.suggestLow, suggest_high: p.suggestHigh,
       stop: p.stop, t1: p.t1, t2: p.t2, hold: p.hold, pos_pct: p.posPct,
-      score: p.score, hz: p.hz, note: p.note
+      score: p.score, hz: p.hz, note: p.note,
+      source: bookOf(p), meta: p.meta || null
     };
   }
 
@@ -367,9 +378,10 @@
   }
 
   /* ---------------- 统计 ---------------- */
-  function stats() {
+  /* 两个账本各自算一份统计；不传 rows 时算全局 */
+  function stats(rowsInput) {
     var open = [], closed = [];
-    S.trades.forEach(function (t) { (t.status === 'open' ? open : closed).push(t); });
+    (rowsInput || S.trades).forEach(function (t) { (t.status === 'open' ? open : closed).push(t); });
 
     var cost = 0, mv = 0, floatPnl = 0, dayPnl = 0;
     open.forEach(function (t) {
@@ -437,20 +449,28 @@
   }
 
   /* ---------------- 骨架 ---------------- */
+  function bookShell(src, title, desc) {
+    return '<section class="pp-book pp-book-' + src + '" data-src="' + src + '">' +
+      '<div class="pp-book-h"><div><h2>' + title + '</h2><p>' + desc + '</p></div>' +
+      '<span class="pp-book-n" data-n>—</span></div>' +
+      '<div class="pp-book-kpis"></div>' +
+      '<div class="pp-book-table"></div>' +
+      '</section>';
+  }
+
   function mount() {
     var box = el('v-paper');
     if (!box || S.mounted) return;
     box.innerHTML =
       '<div class="vhead"><h1>虚拟持仓 · 模拟交易台</h1>' +
-      '<p class="sub">从选股引擎的候选卡「虚拟买入」开仓，这里统一管理：按最新行情算浮动盈亏、自动执行止损与止盈纪律、' +
-      '点开任意一笔就能看到 K 线与买入点标注，需要深挖时一键跳到个股分析。所有记录都写进你账号的数据库，跟着账号走——换台电脑登录一样能看到，别的会员看不到。</p></div>' +
+      '<p class="sub">两个账本分开记账：选股引擎按建议买区与止损/双目标管理，龙头战法按打板口径开仓并原样留存当时的连板、封单、炸板与涨停原因。' +
+      '各自算盈亏，按最新行情执行纪律；点开任意一笔看 K 线与买入点，需要深挖时一键跳到个股分析。所有记录写进你账号的数据库，跟着账号走——换台电脑登录一样能看到，别的会员看不到。</p></div>' +
       '<div class="pp-topbar">' +
       '<button class="pp-btn pp-btn-main" id="pp-sync">同步最新报价</button>' +
       '<button class="pp-btn" id="pp-csv">导出 CSV</button>' +
       '<button class="pp-btn pp-btn-ghost pp-btn-danger" id="pp-clear">清空记录</button>' +
       '<span class="pp-note" id="pp-note"><i></i>—</span>' +
       '</div>' +
-      '<div class="pp-kpis" id="pp-kpis"></div>' +
       '<div class="pp-alerts" id="pp-alerts"></div>' +
       '<div class="pp-toolbar">' +
       '<div class="pp-seg" id="pp-seg">' +
@@ -468,7 +488,10 @@
       '</select>' +
       '<span class="pp-count" id="pp-count">—</span>' +
       '</div>' +
-      '<div id="pp-table"></div>' +
+      '<div class="pp-books">' +
+      bookShell('picker', '选股引擎账本', '候选卡「虚拟买入」开仓 · 建议买区 / 止损 / 双目标') +
+      bookShell('dragon', '龙头战法账本', '打板开仓 · 连板 / 封单 / 炸板 / 首封 / 涨停原因原样留存') +
+      '</div>' +
       '<div class="pp-cols" id="pp-cols"></div>' +
       '<div id="pp-closed"></div>' +
       '<div class="pp-drawer" id="pp-drawer"></div>';
@@ -492,10 +515,10 @@
       render();
     });
     var q = el('pp-q');
-    q.addEventListener('input', function () { S.q = this.value.trim(); renderTableOnly(); });
+    q.addEventListener('input', function () { S.q = this.value.trim(); renderBooks(stats()); });
     el('pp-sort').addEventListener('change', function () {
       S.sort = { k: this.value, dir: this.value === 'buy' ? -1 : -1 };
-      renderTableOnly();
+      renderBooks(stats());
     });
 
     /* 行内操作 + 点行打开抽屉（事件委托，避免每次渲染重复绑定） */
@@ -526,9 +549,8 @@
     mount();
     var st = stats();
     renderNote(st);
-    renderKpis(st);
     renderAlerts(st);
-    renderTableOnly(st);
+    renderBooks(st);
     renderCols(st);
     renderClosed(st);
     /* 抽屉开着时：若这笔已被自动平仓（tick 触发止损/止盈），整块重建，
@@ -554,8 +576,19 @@
     box.classList.toggle('stale', !!(S.error || (age != null && age > AUTO_MS * 3 / 1000)));
   }
 
-  function renderKpis(st) {
-    var box = el('pp-kpis');
+  /* 每个账本独立算一份概览，不共用一个「总盈亏」把两套纪律混在一起 */
+  function renderBooks(st) {
+    ['picker', 'dragon'].forEach(function (src) {
+      var rows = S.trades.filter(function (t) { return bookOf(t) === src; });
+      renderKpis(stats(rows), src);
+      var n = document.querySelector('.pp-book[data-src="' + src + '"] [data-n]');
+      if (n) n.textContent = rows.length + ' 笔';
+      renderTableOnly(st, src);
+    });
+  }
+
+  function renderKpis(st, src) {
+    var box = document.querySelector('.pp-book[data-src="' + src + '"] .pp-book-kpis');
     if (!box) return;
     var winTxt = st.winRate == null ? '—' : fx(st.winRate, 0) + '%';
     var pfTxt = st.profitFactor == null ? '—' : (isFinite(st.profitFactor) ? fx(st.profitFactor, 2) : '∞');
@@ -587,10 +620,10 @@
     }).join('');
   }
 
-  function rowsOf(st) {
-    var rows = S.filter === 'open' ? st.open.slice()
+  function rowsOf(st, src) {
+    var rows = (S.filter === 'open' ? st.open.slice()
       : S.filter === 'closed' ? st.closed.slice()
-        : st.open.concat(st.closed);
+        : st.open.concat(st.closed)).filter(function (t) { return bookOf(t) === src; });
     if (S.q) {
       var q = S.q.toLowerCase();
       rows = rows.filter(function (t) {
@@ -612,19 +645,24 @@
     return rows;
   }
 
-  function renderTableOnly(st) {
+  function renderTableOnly(st, src) {
     st = st || stats();
-    var box = el('pp-table');
+    src = src || 'picker';
+    var box = document.querySelector('.pp-book[data-src="' + src + '"] .pp-book-table');
     var cnt = el('pp-count');
     if (!box) return;
-    var rows = rowsOf(st);
-    if (cnt) cnt.textContent = rows.length + ' / ' + S.trades.length + ' 条';
+    var rows = rowsOf(st, src);
+    if (cnt && src === 'picker') cnt.textContent = S.trades.length + ' 条记录';
 
-    if (!S.trades.length) {
-      box.innerHTML = '<div class="pp-empty"><b>还没有模拟持仓。</b><br>' +
-        '去「选股引擎」挑一只，点候选卡上的「虚拟买入」就会按建议仓位开仓，' +
-        '之后在这里看浮动盈亏、K 线与买入点。<br>' +
-        '<button class="pp-btn" data-act="go-pick">去选股引擎 →</button></div>';
+    var dragon = src === 'dragon';
+    if (!S.trades.some(function (t) { return bookOf(t) === src; })) {
+      box.innerHTML = '<div class="pp-empty"><b>' +
+        (dragon ? '龙头战法账本还是空的。' : '选股引擎账本还是空的。') + '</b><br>' +
+        (dragon
+          ? '去「龙头战法」从定版候选里点「虚拟买入」，下单时的连板、封单、炸板、涨停原因会一起冻结在这里。'
+          : '去「选股引擎」挑一只，点候选卡上的「虚拟买入」按建议仓位开仓。') +
+        '<br><button class="pp-btn" data-act="go-' + (dragon ? 'dragon' : 'pick') + '">' +
+        (dragon ? '去龙头战法 →' : '去选股引擎 →') + '</button></div>';
       return;
     }
     if (!rows.length) {
@@ -632,8 +670,10 @@
       return;
     }
 
-    var head = '<div class="pp-tablewrap"><table class="pp-table"><thead><tr>' +
-      '<th>标的</th><th class="num">买入</th><th class="num">现价</th><th class="num">盈亏</th>' +
+    var head = '<div class="pp-tablewrap"><table class="pp-table' + (dragon ? ' pp-table-dragon' : '') + '"><thead><tr>' +
+      '<th>标的</th>' +
+      (dragon ? '<th class="num">连板</th><th class="num">封单</th><th class="num">炸板</th><th>涨停原因</th>' : '') +
+      '<th class="num">买入</th><th class="num">现价</th><th class="num">盈亏</th>' +
       '<th class="num">持有</th><th class="num">距止损</th><th class="num">距目标</th><th>状态</th><th class="num">操作</th>' +
       '</tr></thead><tbody>';
 
@@ -657,10 +697,27 @@
       if (open && holdUpper(t.hold) && days > holdUpper(t.hold)) flags.push('<span class="pp-flag pp-flag-time">超期</span>');
       if (!open) flags.push('<span class="pp-flag pp-flag-out">' + esc(t.closeReason || '已平仓') + '</span>');
 
+      var board = num(ztOf(t, 'board_num'));
+      var fund = num(ztOf(t, 'fund'));
+      var zbc = ztOf(t, 'zbc');
+      var fbt = ztOf(t, 'fbt');
+      var reason = ztOf(t, 'reason');
+      var amount = num(ztOf(t, 'amount'));
+      var sealRatio = fund > 0 && amount > 0 ? (fund / amount * 100).toFixed(1) + '%' : '';
+      var ztCells = dragon
+        ? '<td class="num"><b class="pp-board">' + (board > 0 ? fx(board, 0) + '板' : '—') + '</b></td>' +
+          '<td class="num"' + (sealRatio ? ' title="封成比 ' + sealRatio + '"' : '') + '>' +
+          (fund > 0 ? fx(fund, 2) + '亿' : '—') + '</td>' +
+          '<td class="num">' + (zbc != null ? fx(zbc, 0) + '次' : '—') + '</td>' +
+          '<td class="pp-reason"><span>' + esc(reason || '—') + '</span>' +
+          (fbt ? '<span class="pp-sub">首封 ' + esc(String(fbt).slice(-8)) + '</span>' : '') + '</td>'
+        : '';
+
       return '<tr class="' + rowCls + '" data-id="' + t.id + '">' +
         '<td><div class="pp-name"><b>' + esc(t.name) +
         (t.hz ? '<span class="pp-badge pp-badge-' + t.hz.toLowerCase() + '">' + ({ S: '短', M: '中', L: '长' }[t.hz] || t.hz) + '</span>' : '') +
         '</b><span>' + esc(t.code) + (t.ind ? ' · ' + esc(t.ind) : '') + '</span></div></td>' +
+        ztCells +
         '<td class="num">' + fx(t.buyPrice) + '<span class="pp-sub">' + esc(t.buyDate || '') + '</span></td>' +
         '<td class="num">' + fx(cur) + '</td>' +
         '<td class="num"><b class="' + signedCls(ret) + '">' + pct(ret) + '</b><span class="pp-sub">' + money(pnl) + '</span></td>' +
@@ -814,9 +871,10 @@
   }
 
   function onAction(act, id, code) {
-    if (act === 'go-pick') {
-      if (window.EB_APP && EB_APP.show) EB_APP.show('pick');
-      else { var n = document.querySelector('.navi[data-v="pick"]'); if (n) n.click(); }
+    if (act === 'go-pick' || act === 'go-dragon') {
+      var view = act === 'go-dragon' ? 'dragon' : 'pick';
+      if (window.EB_APP && EB_APP.show) EB_APP.show(view);
+      else { var n = document.querySelector('.navi[data-v="' + view + '"]'); if (n) n.click(); }
       return;
     }
     if (act === 'close-drawer') { closeDrawer(); return; }
@@ -1009,6 +1067,10 @@
     }
   }
 
+  function ztStat(k, v, cls) {
+    return '<div><i>' + esc(k) + '</i><b class="' + (cls || '') + '">' + esc(String(v == null || v === '' ? '—' : v)) + '</b></div>';
+  }
+
   function renderDrawerBodyInner(t) {
     var host = el('pp-body');
     if (!host) return;
@@ -1034,6 +1096,21 @@
       stat('目标 T2', fx(t.t2)) +
       stat('建议持有', esc(t.hold || '—')) +
       '</div>' +
+      (bookOf(t) === 'dragon' && t.meta
+        ? '<div class="pp-zt"><div class="pp-plan-h"><b>涨停快照</b>' +
+          '<span class="pp-hint">买入那一刻冻结，不随行情改写</span></div>' +
+          '<div class="pp-zt-grid">' +
+          ztStat('连板', num(ztOf(t, 'board_num')) > 0 ? fx(ztOf(t, 'board_num'), 0) + ' 板' : '首板') +
+          ztStat('封单', num(ztOf(t, 'fund')) > 0 ? fx(ztOf(t, 'fund'), 2) + ' 亿' : '—') +
+          ztStat('炸板', ztOf(t, 'zbc') != null ? fx(ztOf(t, 'zbc'), 0) + ' 次' : '—') +
+          ztStat('首封', ztOf(t, 'fbt') ? String(ztOf(t, 'fbt')).slice(-8) : '—') +
+          ztStat('涨停日涨幅', ztOf(t, 'pct') != null ? pct(ztOf(t, 'pct')) : '—') +
+          ztStat('换手', ztOf(t, 'turnover') != null ? fx(ztOf(t, 'turnover'), 2) + '%' : '—') +
+          '</div>' +
+          (ztOf(t, 'reason')
+            ? '<p class="pp-zt-reason"><i>涨停原因</i>' + esc(ztOf(t, 'reason')) + '</p>' : '') +
+          '</div>'
+        : '') +
       (open
         ? '<div class="pp-plan"><div class="pp-plan-h"><b>调整交易计划</b>' +
         '<span class="pp-hint">只改计划，不改买入价与股数</span></div>' +
@@ -1105,9 +1182,12 @@
   }
 
   /* ---------------- 开仓（供选股引擎调用） ---------------- */
-  function findOpen(code) {
+  /* 查重必须带来源：同一只票可以同时出现在选股账本和龙头账本里 */
+  function findOpen(code, source) {
+    var src = source || 'picker';
     for (var i = 0; i < S.trades.length; i++) {
-      if (S.trades[i].status === 'open' && S.trades[i].code === code) return S.trades[i];
+      var t = S.trades[i];
+      if (t.status === 'open' && t.code === code && bookOf(t) === src) return t;
     }
     return null;
   }
@@ -1115,7 +1195,11 @@
   function buy(pick, opts) {
     opts = opts || {};
     if (!pick || !pick.plan || !(pick.price > 0)) return;
-    if (findOpen(pick.code)) { toast('「' + pick.name + '」已有持仓，不重复开仓', 'bad'); return; }
+    var source = opts.source || pick.source || 'picker';
+    if (findOpen(pick.code, source)) {
+      toast('「' + pick.name + '」在' + (source === 'dragon' ? '龙头战法' : '选股引擎') + '账本里已有持仓', 'bad');
+      return;
+    }
 
     /* 固定每次买入 100 手（1 手 = 100 股，即 10000 股）。
        不再按建议仓位算股数，也不管买得起买不起——虚拟交易，统一口径便于横向比较。 */
@@ -1129,7 +1213,9 @@
       suggestLow: pick.plan.buyLow, suggestHigh: pick.plan.buyHigh,
       stop: pick.plan.stop, t1: pick.plan.t1, t2: pick.plan.t2, hold: pick.plan.hold,
       posPct: pos, score: pick.total, status: 'open', curPrice: pick.price,
-      hz: opts.hz || pick.hzKey || null, note: ''
+      hz: opts.hz || pick.hzKey || null, note: '',
+      source: source === 'dragon' ? 'dragon' : 'picker',
+      meta: opts.meta || pick.meta || null
     };
 
     S.trades.unshift(t);

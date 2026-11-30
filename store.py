@@ -3,6 +3,7 @@
 从 server.py 拆出（Phase 3），保持函数签名与行为完全不变。
 依赖：标准库 sqlite3/time、同目录 auth 模块、由 core 注入的 DB 路径。
 """
+import json
 import os
 import sqlite3
 import time
@@ -21,7 +22,7 @@ TRADE_COLS = [
     'shares', 'amt', 'suggest_low', 'suggest_high', 'stop', 't1', 't2',
     'hold', 'pos_pct', 'score', 'status', 'cur_price',
     'close_price', 'close_date', 'close_at', 'close_reason',
-    'result_pct', 'pnl', 'hz', 'note', 'created_at', 'updated_at',
+    'result_pct', 'pnl', 'hz', 'note', 'source', 'meta', 'created_at', 'updated_at',
 ]
 
 
@@ -102,9 +103,12 @@ def db_init():
                 created_at TEXT DEFAULT (datetime('now', 'localtime')),
                 updated_at TEXT DEFAULT (datetime('now', 'localtime'))
             )''')
-        # 老库补列：hz（档位 S/M/L）与 note（交易备注）是三档改造后新增的，
-        # 直接 ALTER 比让用户删库重来稳妥。
-        _ensure_cols(c, 'paper_trades', [('hz', 'TEXT'), ('note', 'TEXT'), ('user_id', 'INTEGER NOT NULL DEFAULT 0')])
+        # 老库补列：来源分账（picker / dragon）与涨停快照 JSON 是分区改造后新增的。
+        # 直接 ALTER 比让用户删库重来稳妥；sqlite 的 ADD COLUMN DEFAULT 会把老行回填成 picker。
+        _ensure_cols(c, 'paper_trades', [
+            ('hz', 'TEXT'), ('note', 'TEXT'), ('user_id', 'INTEGER NOT NULL DEFAULT 0'),
+            ('source', "TEXT DEFAULT 'picker'"), ('meta', 'TEXT DEFAULT ""'),
+        ])
         c.execute('CREATE INDEX IF NOT EXISTS idx_paper_status ON paper_trades(status)')
         c.execute('CREATE INDEX IF NOT EXISTS idx_paper_trades_user ON paper_trades(user_id)')
         # 龙头战法：市场情绪快照（全局）+ 每日候选（按用户隔离，虚拟交易是个人行为）
@@ -210,40 +214,53 @@ def paper_list(user_id):
 
 
 def paper_buy(d, user_id):
-    """开一笔模拟仓。
+    """开一笔模拟仓。两个账本（选股引擎 / 龙头战法）彼此隔离。
 
     幂等规则（防止迁移/重试产生重复记录）：
-      1) 同一 code 已有 open 持仓 → 返回已有，不重复开仓；
-      2) 迁移的历史记录带 buy_at，若库里已存在相同 (code, buy_at) 的记录
+      1) 同一 (user, source, code) 已有 open 持仓 → 返回已有，不重复开仓；
+         同一只票可以同时存在于两个账本——它们是完全独立的两套纪律。
+      2) 迁移的历史记录带 buy_at，若库里已存在相同 (source, code, buy_at)
          （无论 open 还是 closed）→ 返回已有，不重复插入。
-    这样即便 close 请求超时后前端重试迁移，也不会再建一条重复仓。
+    meta 存下单那一刻的涨停快照（连板/封单/炸板/首封/原因），
+    平仓后也不能被行情变化改写，所以必须是 JSON 落库，不是运行时现抓。
     """
     code = str(d.get('code') or '').strip()
     price = d.get('buy_price')
     if not code or not _is_pos_num(price):
         raise ValueError('缺少 code 或 buy_price')
+    source = str(d.get('source') or 'picker')
+    if source not in ('picker', 'dragon'):
+        source = 'picker'
+    meta = d.get('meta')
+    if isinstance(meta, (dict, list)):
+        meta = json.dumps(meta, ensure_ascii=False, sort_keys=True)
+    elif meta is None:
+        meta = ''
+    else:
+        meta = str(meta)[:8000]
     with db_conn() as c:
         dup = c.execute(
-            "SELECT * FROM paper_trades WHERE user_id=? AND code = ? AND status = 'open'", (user_id, code)).fetchone()
+            "SELECT * FROM paper_trades WHERE user_id=? AND code=? AND source=? AND status='open'",
+            (user_id, code, source)).fetchone()
         if not dup and d.get('buy_at'):
             dup = c.execute(
-                'SELECT * FROM paper_trades WHERE user_id=? AND code = ? AND buy_at = ? ORDER BY id LIMIT 1',
-                (user_id, code, d.get('buy_at'))).fetchone()
+                'SELECT * FROM paper_trades WHERE user_id=? AND code=? AND source=? AND buy_at=? ORDER BY id LIMIT 1',
+                (user_id, code, source, d.get('buy_at'))).fetchone()
         if dup:
             return {'ok': True, 'duplicate': True, 'trade': rows_to_dicts([dup])[0]}
         cur = c.execute('''
             INSERT INTO paper_trades
             (code, name, ind, buy_price, buy_date, buy_at, shares, amt,
              suggest_low, suggest_high, stop, t1, t2, hold, pos_pct, score,
-             hz, note, status, cur_price, user_id)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?, 'open', ?, ?)
+             hz, note, source, meta, status, cur_price, user_id)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?, 'open', ?, ?)
         ''', (
             code, d.get('name'), d.get('ind'), price, d.get('buy_date'), d.get('buy_at'),
             d.get('shares'), d.get('amt'),
             d.get('suggest_low'), d.get('suggest_high'),
             d.get('stop'), d.get('t1'), d.get('t2'),
             d.get('hold'), d.get('pos_pct'), d.get('score'),
-            d.get('hz'), d.get('note'), price, user_id,
+            d.get('hz'), d.get('note'), source, meta, price, user_id,
         ))
         c.commit()
         row = c.execute('SELECT * FROM paper_trades WHERE id = ?', (cur.lastrowid,)).fetchone()
