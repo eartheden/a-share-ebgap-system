@@ -148,6 +148,32 @@
 .dg-wtable td.dn { color: #00e5a0; }
 .dg-hit { color: #ff6b81; font-weight: 500; }
 .dg-miss { color: var(--ink3); }
+/* 定版回验：即使还没回验，也用日期/评分/连板做色彩分层 */
+.dg-w-fresh td { background: linear-gradient(90deg, rgba(94,234,212,.045), transparent 60%); }
+.dg-wday {
+  display: inline-block; padding: 2px 7px; border-radius: 5px;
+  font-family: var(--mono); font-size: 10.5px; color: #7fd8c8;
+  background: rgba(56,189,248,.09); border: 1px solid rgba(56,189,248,.18);
+}
+.dg-wday.today {
+  color: #061420; font-weight: 700; background: #5eead4; border-color: #5eead4;
+  box-shadow: 0 0 10px rgba(94,234,212,.45);
+}
+.dg-wscore {
+  display: inline-block; min-width: 30px; text-align: center; padding: 2px 6px;
+  border-radius: 5px; font-family: var(--mono); font-size: 11px; font-weight: 650;
+}
+.dg-wscore.hi { color: #ffd0d8; background: rgba(255,107,129,.16); border: 1px solid rgba(255,107,129,.38); }
+.dg-wscore.mid { color: #ffe0a8; background: rgba(250,199,117,.13); border: 1px solid rgba(250,199,117,.32); }
+.dg-wscore.low { color: #b6f2e6; background: rgba(94,234,212,.1); border: 1px solid rgba(94,234,212,.26); }
+.dg-wb { display: inline-block; padding: 2px 7px; border-radius: 5px; font-size: 10.5px; white-space: nowrap; }
+.dg-wb.hi { color: #ff8fa3; background: rgba(255,107,129,.14); border: 1px solid rgba(255,107,129,.34); }
+.dg-wb.two { color: #ffc888; background: rgba(250,199,117,.12); border: 1px solid rgba(250,199,117,.3); }
+.dg-wb.first { color: #7fd8c8; background: rgba(94,234,212,.09); border: 1px solid rgba(94,234,212,.22); }
+.dg-na {
+  display: inline-block; padding: 1px 6px; border-radius: 4px; font-size: 10px; color: var(--ink4);
+  border: 1px dashed rgba(132,147,175,.35);
+}
 .dg-watch { overflow-x: auto; }
 .dg-watch .dg-btn.mini:disabled { opacity: .6; cursor: default; }
 

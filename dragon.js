@@ -342,18 +342,28 @@
     box.innerHTML = statHtml +
       '<table class="dg-wtable"><thead><tr><th>定版日</th><th>标的</th><th>板块</th>' +
       '<th>评分</th><th>连板</th><th>次日</th><th>追买高点</th><th>命中</th></tr></thead><tbody>' +
-      rows.map(function (p) {
+      rows.map(function (p, i) {
+        var day = String(p.date || '').slice(5);
         var hit = p.hit_stock == null ? '<span class="dg-na">待验</span>'
           : (p.hit_stock ? '<span class="dg-hit">命中</span>' : '<span class="dg-miss">未中</span>');
-        return '<tr><td>' + esc(String(p.date).slice(5)) + '</td>' +
+        var sc = Number(p.score) || 0;
+        var scCls = sc >= 80 ? 'hi' : sc >= 65 ? 'mid' : 'low';
+        var bd = Number(p.board_num) || 0;
+        var bdHtml = bd >= 3 ? '<span class="dg-wb hi">' + bd + ' 板</span>'
+          : bd === 2 ? '<span class="dg-wb two">2 板</span>'
+            : '<span class="dg-wb first">首板</span>';
+        var nextCls = p.next_pct == null ? '' : (p.next_pct >= 0 ? 'up' : 'dn');
+        return '<tr class="' + (i < 3 ? 'dg-w-fresh' : '') + '">' +
+          '<td><span class="dg-wday' + (i < 3 ? ' today' : '') + '">' + esc(day) + '</span></td>' +
           '<td><button type="button" class="dg-name" data-analyze="' + esc(p.code) +
             '" title="打开个股分析"><b>' + esc(p.name) + '</b><br><span class="dg-code">' +
             esc(p.code) + '</span></button></td>' +
-          '<td>' + esc(p.ind || '—') + '</td><td>' + fx(p.score, 0) + '</td>' +
-          '<td>' + (Number(p.board_num) > 1 ? p.board_num + ' 板' : '首板') + '</td>' +
-          '<td class="' + (p.next_pct >= 0 ? 'up' : 'dn') + '">' +
-            (p.next_pct == null ? '—' : pct(p.next_pct)) + '</td>' +
-          '<td>' + (p.next_high_pct == null ? '—' : pct(p.next_high_pct)) + '</td>' +
+          '<td>' + esc(p.ind || '—') + '</td>' +
+          '<td><span class="dg-wscore ' + scCls + '">' + fx(sc, 0) + '</span></td>' +
+          '<td>' + bdHtml + '</td>' +
+          '<td class="' + nextCls + '">' +
+            (p.next_pct == null ? '<span class="dg-na">待验</span>' : pct(p.next_pct)) + '</td>' +
+          '<td>' + (p.next_high_pct == null ? '<span class="dg-na">—</span>' : pct(p.next_high_pct)) + '</td>' +
           '<td>' + hit + '</td></tr>';
       }).join('') + '</tbody></table>';
   }
