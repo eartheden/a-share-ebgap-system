@@ -795,6 +795,92 @@ def stock_timeline_payload(qs):
     return payload, 200
 
 
+_panel_cache = {}      # sym -> (ts, payload)
+
+
+def _f(v, d=0.0):
+    """腾讯字段容错转 float。"""
+    try:
+        x = float(v)
+        return x if x == x else d
+    except (TypeError, ValueError):
+        return d
+
+
+def stock_panels_payload(qs):
+    """盘口 + 最近成交：五档挂单（腾讯快照）+ 最近 20 笔逐笔。
+
+    分时图右侧要同时看到「挂单队列」和「刚成交了什么」——
+    挂单看意愿，成交看动作。腾讯这个快照是 Level-1（每 3 秒一次切片），
+    五档之外看不到，逐笔也只有 B/S/M 方向，不是真实委托队列，界面里要标注。
+    """
+    params = urllib.parse.parse_qs(qs or '')
+    code = re.sub(r'\D', '', (params.get('code') or [''])[0])
+    if len(code) != 6:
+        return {'ok': False, 'error': '缺少 6 位股票代码'}, 400
+    sym = ('sh' if code[0] == '6' else 'sz') + code
+    hit = _panel_cache.get(sym)
+    if hit and time.time() - hit[0] < 3:
+        return hit[1], 200
+
+    req = urllib.request.Request(TENCENT_QUOTE % sym, headers={
+        'Referer': 'https://gu.qq.com/', 'User-Agent': 'Mozilla/5.0'})
+    try:
+        with urllib.request.urlopen(req, timeout=6) as r:
+            text = r.read().decode('gbk', 'replace')
+    except Exception as e:  # noqa: BLE001
+        return {'ok': False, 'error': '盘口获取失败：%s' % e}, 502
+
+    body = ''
+    for line in text.split(';'):
+        line = line.strip()
+        if line.startswith('v_' + sym) and '="' in line:
+            body = line.split('="', 1)[1].rstrip('"')
+            break
+    p = body.split('~')
+    if len(p) < 35 or not p[3]:
+        return {'ok': False, 'error': '盘口返回不完整（可能停牌或代码无效）'}, 502
+
+    pre = _f(p[4])
+    last = _f(p[3])
+    bids, asks = [], []
+    for i in range(5):
+        bids.append({'p': _f(p[9 + i * 2]), 'v': int(_f(p[10 + i * 2]))})
+        asks.append({'p': _f(p[19 + i * 2]), 'v': int(_f(p[20 + i * 2]))})
+    bid_vol = sum(b['v'] for b in bids)
+    ask_vol = sum(a['v'] for a in asks)
+    tot = bid_vol + ask_vol
+    ratio = (bid_vol - ask_vol) / tot * 100 if tot else 0.0
+
+    deals = []
+    try:
+        lastpg = _tencent_tick_last_page(sym)
+        rows = _tencent_tick_page(sym, lastpg) if lastpg is not None and lastpg >= 0 else None
+        for r in (rows or [])[-18:]:
+            deals.append({'t': r['time'], 'p': round(r['price'], 3),
+                          'v': int(r['vol']), 'side': r.get('side', '')})
+        deals.reverse()
+    except Exception:  # noqa: BLE001
+        deals = []
+
+    payload = {
+        'ok': True, 'code': code, 'name': p[1], 'src': 'tencent',
+        'pre': round(pre, 3), 'last': round(last, 3),
+        'open': round(_f(p[5]), 3), 'high': round(_f(p[33]), 3), 'low': round(_f(p[34]), 3),
+        'vol': int(_f(p[6])), 'amt': round(_f(p[37]) * 10000, 2),
+        'chg': round(last - pre, 3) if pre else 0.0,
+        'pct': round((last / pre - 1) * 100, 3) if pre else 0.0,
+        'limitUp': round(_f(p[47]), 3), 'limitDown': round(_f(p[48]), 3),
+        'bids': bids, 'asks': asks,
+        'bidVol': bid_vol, 'askVol': ask_vol, 'ratio': round(ratio, 2),
+        'deals': deals, 'at': p[30] if len(p) > 30 else '',
+    }
+    _panel_cache[sym] = (time.time(), payload)
+    if len(_panel_cache) > 120:
+        _panel_cache.clear()
+    return payload, 200
+
+
 def stock_intent_payload(qs):
     """逐笔意图分析，默认取最近 30 页（约 2100 笔 / 1 小时）。"""
     params = urllib.parse.parse_qs(qs or '')

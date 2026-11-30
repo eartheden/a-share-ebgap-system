@@ -456,139 +456,415 @@
     };
   }
 
-  /* ---------------- 分时图配置 ----------------
-     分时不是蜡烛：一条价线 + 一条均价线 + 昨收虚线 + 每分钟增量成交量。
-     y 轴以昨收为中心对称，涨跌的视觉幅度才公平（东财/同花顺都是这个口径）。 */
+/* ---------------- 分时图配置 ----------------
+   口径对齐同花顺/雪球，而不是「把逐笔点摊在坐标里」：
+   · 横轴固定一整天 240 分钟（11:30 与 13:00 相邻，午休不占宽度），没走完的部分留白
+   · 左轴价格、右轴涨跌幅，两轴共用一组刻度线，昨收正好落在中间那条上
+   · 分时线 + 均价线 + 昨收虚线 + 每分钟一根量柱（红涨绿跌）
+   · 顶部一行随光标联动：时间/价格/均价/涨跌幅/开/高/低/累计量/累计额 */
+  var TREND_SLOTS = 240;        // 09:30-11:30 + 13:00-15:00，共 240 分钟
+  var TREND_TICK = 60;          // 每 60 分钟一根竖线：10:30 / 11:30·13:00 / 14:00
+  var TREND_LEFT = 56, TREND_RIGHT = 64;
+
+  /* 时刻 → 全天连续分钟（0 = 09:30，120 = 11:30 与 13:00，240 = 15:00）。
+     集合竞价并入 0 点，午休直接跳过——这样横轴宽度恒定，盘中不会越走越挤。 */
+  function trendMinute(t) {
+    var s = String(t == null ? '' : t);
+    var hh = parseInt(s.slice(0, 2), 10);
+    var mm = parseInt(s.slice(3, 5), 10);
+    var ss = parseInt(s.slice(6, 8), 10);
+    if (!isFinite(hh) || !isFinite(mm)) return 0;
+    if (!isFinite(ss)) ss = 0;
+    var abs = hh * 60 + mm;
+    if (abs <= 570) return 0;                                     // 09:25 / 09:30
+    if (abs < 780) return Math.min(120, abs - 570 + ss / 60);     // 09:30–11:30
+    return Math.min(TREND_SLOTS, 120 + (abs - 780) + ss / 60);    // 13:00–15:00
+  }
+  function trendClock(v) {
+    var m = Math.max(0, Math.min(TREND_SLOTS, Math.round(v)));
+    if (m <= 120) {
+      var a = 570 + m;
+      return ('0' + (a / 60 | 0)).slice(-2) + ':' + ('0' + a % 60).slice(-2);
+    }
+    var b = 780 + (m - 120);
+    return ('0' + (b / 60 | 0)).slice(-2) + ':' + ('0' + b % 60).slice(-2);
+  }
+  /* 刻度取「好看的数」：1/1.25/1.5/2/2.5/3/4/5/6/8 × 10^n。
+     阶梯足够密，y 轴不会为了凑整被拉宽到两倍，也不会出现 +1.2% 与 +1.3% 挤在一起 */
+  function niceStep(raw) {
+    if (!(raw > 0)) return 0.01;
+    var exp = Math.floor(Math.log(raw) / Math.LN10);
+    var base = Math.pow(10, exp), f = raw / base;
+    var LAD = [1, 1.25, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10];
+    for (var i = 0; i < LAD.length; i++) {
+      if (f <= LAD[i] + 1e-9) return LAD[i] * base;
+    }
+    return 10 * base;
+  }
+  /* 涨跌停带（科创/创业 20%，北交所 30%），y 轴不越过它 */
+  function trendCap(pre, code) {
+    var c = String(code || '');
+    var rate = /^(30|68)/.test(c) ? 0.2 : (/^[48]/.test(c) ? 0.3 : 0.1);
+    return pre * (rate + 0.004);
+  }
+  /* 光标位置 → 最近的一个逐笔点 */
+  function nearestPoint(points, x) {
+    var lo = 0, hi = points.length - 1;
+    if (x <= points[0].x) return 0;
+    if (x >= points[hi].x) return hi;
+    while (lo < hi) {
+      var mid = (lo + hi) >> 1;
+      if (points[mid].x < x) lo = mid + 1; else hi = mid;
+    }
+    return lo;
+  }
+
   function buildTrendOption(inst, payload) {
     var compact = !!inst.opts.compact;
     var list = payload.list || [];
     var pre = Number(payload.pre) || list[0].p;
-    var times = list.map(function (x) { return String(x.t).slice(0, 5); });
-    var prices = list.map(function (x) { return x.p; });
-    var avgs = list.map(function (x) { return isFinite(x.avg) && x.avg > 0 ? x.avg : x.p; });
-    /* 逐笔点自带每笔成交量（不是累计），直接画柱；全天近 5000 点，
-       折线用 lttb 抽样，否则 canvas 重绘会明显卡顿。 */
-    var vols = list.map(function (x) { return Math.max(0, isFinite(x.v) ? x.v : 0); });
+    var pts = [], buckets = [], i, avg;
+    var open = null, hiP = -Infinity, loP = Infinity, cumV = 0, cumA = 0, lastBi = 0;
 
-    var hi = Math.max.apply(null, prices.concat(avgs, [pre]));
-    var lo = Math.min.apply(null, prices.concat(avgs, [pre]));
-    var dev = Math.max(hi - pre, pre - lo, pre * 0.01) * 1.12;
-    var top = compact ? 20 : 28;
-    var mainH = compact ? 176 : 252;
-    var volH = compact ? 42 : 56;
-    var gap = compact ? 20 : 26;
-    var last = prices[prices.length - 1];
-    var chg = pre ? (last / pre - 1) * 100 : 0;
+    for (i = 0; i < list.length; i++) {
+      var p = list[i].p;
+      if (!isFinite(p) || p <= 0) continue;
+      var x = trendMinute(list[i].t);
+      var v = isFinite(list[i].v) ? Math.max(0, list[i].v) : 0;
+      var a = isFinite(list[i].amt) ? Math.max(0, list[i].amt) : 0;
+      avg = isFinite(list[i].avg) && list[i].avg > 0 ? list[i].avg : p;
+      pts.push({ x: x, p: p, avg: avg });
+
+      if (open == null) open = p;
+      if (p > hiP) hiP = p;
+      if (p < loP) loP = p;
+      cumV += v; cumA += a;
+
+      lastBi = Math.min(TREND_SLOTS - 1, Math.floor(x));
+      if (!buckets[lastBi]) buckets[lastBi] = { c: p, v: 0, a: 0, cv: 0, ca: 0 };
+      buckets[lastBi].c = p;
+      buckets[lastBi].v += v;
+      buckets[lastBi].a += a;
+      buckets[lastBi].cv = cumV;
+      buckets[lastBi].ca = cumA;
+    }
+    if (!pts.length) return null;
+
+    /* 补空档：某分钟没成交也要占位，量柱才等距（同花顺/雪球都是每分钟一根） */
+    var cv = buckets[0] ? buckets[0].cv : 0, ca = buckets[0] ? buckets[0].ca : 0, prevC = pre;
+    for (i = 0; i <= lastBi; i++) {
+      if (!buckets[i]) buckets[i] = { c: prevC, v: 0, a: 0, cv: cv, ca: ca };
+      prevC = buckets[i].c; cv = buckets[i].cv; ca = buckets[i].ca;
+    }
+
+    var volData = [], volColor = [], volMax = 0;
+    for (i = 0; i <= lastBi; i++) {
+      var b = buckets[i];
+      volData.push([i + 0.5, b.v]);
+      if (b.v > volMax) volMax = b.v;
+      var refC = i > 0 ? buckets[i - 1].c : pre;
+      volColor.push(b.c >= refC ? 'rgba(255,77,109,.55)' : 'rgba(0,229,160,.55)');
+    }
+    volMax = volMax > 0 ? niceStep(volMax) * Math.ceil(volMax / niceStep(volMax)) : 1;
+
+    var last = pts[pts.length - 1];
+    var chg = pre ? (last.p / pre - 1) * 100 : 0;
+    var maxDev = Math.max(hiP - pre, pre - loP, pre * 0.004);
+    /* 容器的宽决定两轴留多宽：手机上的卡片只有 300px，轴占太多就没地方画线了 */
+    var cw = (inst.chartDom && inst.chartDom.clientWidth) || 760;
+    var narrow = cw < 520;
+    var AX_L = narrow ? 44 : TREND_LEFT, AX_R = narrow ? 58 : TREND_RIGHT;
+    var perSide = compact ? 2 : (narrow ? 3 : 4);
+    var step = niceStep(maxDev / perSide);
+    var cap = trendCap(pre, inst.opts && inst.opts.code);
+    if (step * perSide > cap) step = niceStep(cap / perSide);
+    var dev = step * perSide;
+
+    var top = compact ? 14 : 20;
+    var mainH = compact ? 150 : 232;
+    var volH = compact ? 40 : 56;
+    var gap = compact ? 18 : 24;
+
+    var plotW = cw - AX_L - AX_R;
+    var barW = Math.max(1, (plotW / TREND_SLOTS) * 0.62);
+    /* 窄卡片上 5 个时间刻度会挤在一起，只留 09:30 / 11:30·13:00 / 15:00 */
+    var xTick = narrow ? 120 : TREND_TICK;
+
+    var richPct = {
+      up: { color: UP, fontSize: 10 },
+      down: { color: DOWN, fontSize: 10 },
+      flat: { color: '#8b9bb4', fontSize: 10 }
+    };
+    function sideKey(v) {
+      return v > pre + 1e-9 ? 'up' : (v < pre - 1e-9 ? 'down' : 'flat');
+    }
+
+    inst.trend = {
+      points: pts, buckets: buckets, pre: pre, open: open,
+      high: hiP, low: loP, last: last
+    };
 
     return {
       animation: false,
       backgroundColor: 'transparent',
       grid: [
-        { left: 50, right: 20, top: top, height: mainH },
-        { left: 50, right: 20, top: top + mainH + gap, height: volH }
+        { left: AX_L, right: AX_R, top: top, height: mainH },
+        { left: AX_L, right: AX_R, top: top + mainH + gap, height: volH }
       ],
-      axisPointer: { link: [{ xAxisIndex: 'all' }], label: { backgroundColor: '#1d2a41' } },
+      axisPointer: {
+        link: [{ xAxisIndex: 'all' }],
+        label: { backgroundColor: '#1d2a41', fontSize: 10 }
+      },
       tooltip: {
-        trigger: 'axis', axisPointer: { type: 'cross' },
+        trigger: 'axis', axisPointer: { type: 'cross', lineStyle: { color: '#5f6f8d', type: 'dashed' } },
         backgroundColor: 'rgba(9,14,25,.96)', borderColor: '#23324e',
         textStyle: { color: INK, fontSize: 11 },
         formatter: function (ps) {
-          if (!ps || !ps.length) return '';
-          var x = list[ps[0].dataIndex];
-          if (!x) return '';
-          var pv = pre ? (x.p / pre - 1) * 100 : 0;
+          var p0 = null, j;
+          for (j = 0; j < (ps || []).length; j++) {
+            if (ps[j].seriesName === '价格') { p0 = ps[j]; break; }
+          }
+          if (!p0) return '';
+          var pt = pts[p0.dataIndex];
+          if (!pt) return '';
+          var pv = pre ? (pt.p / pre - 1) * 100 : 0;
           var col = pv >= 0 ? UP : DOWN;
+          var bi = Math.min(buckets.length - 1, Math.max(0, Math.floor(pt.x)));
           function row(k, v, c) {
-            return '<div style="display:flex;justify-content:space-between;gap:16px">' +
+            return '<div style="display:flex;justify-content:space-between;gap:18px">' +
               '<span style="color:#8493af">' + k + '</span><b style="color:' + (c || INK) + '">' + v + '</b></div>';
           }
           return '<div style="font-size:11px;line-height:1.7">' +
-            '<div style="color:#7dd3fc;margin-bottom:2px">' + esc(x.t) + '</div>' +
-            row('价格', fmt(x.p, 2), col) +
+            '<div style="color:#8b9bb4;margin-bottom:2px">' + esc(trendClock(Math.floor(pt.x))) + '</div>' +
+            row('价格', fmt(pt.p, 2), col) +
             row('涨跌', fmtPct(pv), col) +
-            row('均价', isFinite(x.avg) && x.avg > 0 ? fmt(x.avg, 2) : '—', '#f5b942') +
-            row('累计成交', fmtVol(x.v)) +
+            row('均价', fmt(pt.avg, 2), '#f5b942') +
+            row('该分钟量', fmtVol(buckets[bi] ? buckets[bi].v : 0)) +
+            row('累计量', fmtVol(buckets[bi] ? buckets[bi].cv : 0)) +
             '</div>';
         }
       },
       xAxis: [
         {
-          type: 'category', gridIndex: 0, data: times, boundaryGap: false,
-          axisLine: { lineStyle: { color: '#23324e' } },
-          axisTick: { show: false }, axisLabel: { show: false }
-        },
-        {
-          type: 'category', gridIndex: 1, data: times, boundaryGap: false,
+          type: 'value', gridIndex: 0, min: 0, max: TREND_SLOTS, interval: xTick,
           axisLine: { lineStyle: { color: '#23324e' } },
           axisTick: { show: false },
-          axisLabel: { color: '#6b7b98', fontSize: 10,
-                       interval: Math.max(1, Math.floor(times.length / 6)) }
+          splitLine: { lineStyle: { color: 'rgba(29,42,65,.55)', type: 'dashed' } },
+          axisLabel: { show: false },
+          axisPointer: {
+            label: { formatter: function (o) { return trendClock(o.value); } }
+          }
+        },
+        {
+          type: 'value', gridIndex: 1, min: 0, max: TREND_SLOTS, interval: xTick,
+          axisLine: { lineStyle: { color: '#23324e' } },
+          axisTick: { show: false },
+          splitLine: { show: false },
+          axisLabel: {
+            color: '#6b7b98', fontSize: 10, margin: 8,
+            formatter: function (v) { return v === 120 ? '11:30/13:00' : trendClock(v); }
+          }
         }
       ],
       yAxis: [
         {
-          scale: true, min: pre - dev, max: pre + dev, gridIndex: 0, splitNumber: 4,
+          scale: true, gridIndex: 0, min: pre - dev, max: pre + dev, interval: step,
           splitLine: { lineStyle: { color: GRID, type: 'dashed' } },
           axisLine: { show: false }, axisTick: { show: false },
           axisLabel: {
-            color: '#6b7b98', fontSize: 10,
+            margin: 6, rich: richPct,
             formatter: function (v) {
-              var p = pre ? (v / pre - 1) * 100 : 0;
-              return (p > 0 ? '+' : '') + p.toFixed(1) + '%';
+              return '{' + sideKey(v) + '|' + fmt(v, 2) + '}';
             }
           }
         },
         {
-          scale: true, gridIndex: 1, splitNumber: 2,
+          scale: true, gridIndex: 0, min: pre - dev, max: pre + dev, interval: step,
+          position: 'right',
           splitLine: { show: false }, axisLine: { show: false }, axisTick: { show: false },
-          axisLabel: { color: '#6b7b98', fontSize: 10,
-                       formatter: function (v) { return fmtVol(v); } }
+          axisLabel: {
+            margin: 8, rich: richPct,
+            formatter: function (v) {
+              var pc = pre ? (v / pre - 1) * 100 : 0;
+              return '{' + sideKey(v) + '|' + (pc > 0 ? '+' : '') + pc.toFixed(2) + '%}';
+            }
+          }
+        },
+        {
+          gridIndex: 1, scale: false, min: 0, max: volMax, splitNumber: 2,
+          splitLine: { show: false }, axisLine: { show: false }, axisTick: { show: false },
+          axisLabel: {
+            color: '#5f6f8d', fontSize: 9, margin: 6,
+            formatter: function (v) { return v >= volMax - 1e-6 ? fmtVol(v) : ''; }
+          }
         }
       ],
       series: [
         {
-          name: '价格', type: 'line', data: prices, showSymbol: false, sampling: 'lttb',
-          lineStyle: { width: 1.5, color: '#7dd3fc' },
+          name: '价格', type: 'line', data: pts.map(function (q) { return [q.x, q.p]; }),
+          showSymbol: false, sampling: 'lttb', z: 5,
+          lineStyle: { width: 1.4, color: '#38bdf8' },
+          itemStyle: { color: '#38bdf8' },
           areaStyle: {
             color: {
               type: 'linear', x: 0, y: 0, x2: 0, y2: 1,
               colorStops: [
-                { offset: 0, color: 'rgba(125,211,252,.20)' },
-                { offset: 1, color: 'rgba(125,211,252,.01)' }
+                { offset: 0, color: 'rgba(56,189,248,.26)' },
+                { offset: 1, color: 'rgba(56,189,248,.01)' }
               ]
             }
           },
           markLine: {
-            silent: true, symbol: 'none',
-            lineStyle: { color: '#8493af', type: 'dashed', width: 1, opacity: .8 },
-            label: { show: true, position: 'insideEndTop',
-                     formatter: '昨收 ' + fmt(pre, 2), color: '#8493af', fontSize: 10 },
-            data: [{ yAxis: pre }]
+            silent: true, symbol: 'none', animation: false,
+            data: [
+              {
+                yAxis: pre,
+                lineStyle: { color: '#8493af', type: 'dashed', width: 1, opacity: .85 },
+                label: {
+                  show: true, position: 'insideEndTop', formatter: '昨收 ' + fmt(pre, 2),
+                  color: '#8493af', fontSize: 9, padding: [0, 3, 0, 0], align: 'right'
+                }
+              },
+              {
+                yAxis: last.p,
+                lineStyle: { color: chg >= 0 ? UP : DOWN, type: 'dotted', width: 1, opacity: .5 },
+                label: { show: false }
+              }
+            ]
           }
         },
         {
-          name: '均价', type: 'line', data: avgs, showSymbol: false, sampling: 'lttb',
-          lineStyle: { width: 1, color: '#f5b942', opacity: .9 }
+          name: '均价', type: 'line', data: pts.map(function (q) { return [q.x, q.avg]; }),
+          showSymbol: false, sampling: 'lttb', z: 6,
+          lineStyle: { width: 1.2, color: '#f5b942', opacity: .95 }
         },
         {
-          name: '成交量', type: 'bar', xAxisIndex: 1, yAxisIndex: 1, data: vols,
+          name: '成交量', type: 'bar', xAxisIndex: 1, yAxisIndex: 2, data: volData,
+          z: 3, barWidth: barW,
           itemStyle: {
-            color: function (p) {
-              var cur = prices[p.dataIndex];
-              var prev = p.dataIndex > 0 ? prices[p.dataIndex - 1] : pre;
-              return (cur >= prev ? 'rgba(255,77,109,.5)' : 'rgba(0,229,160,.5)');
-            }
+            color: function (p) { return volColor[p.dataIndex] || 'rgba(132,147,175,.5)'; }
           }
+        },
+        {
+          name: '现价', type: 'scatter', data: [[last.x, last.p]],
+          symbolSize: compact ? 5 : 6, z: 12,
+          itemStyle: { color: chg >= 0 ? UP : DOWN, borderColor: '#0b1220', borderWidth: 1 },
+          label: {
+            show: true, position: 'right', distance: 0, align: 'left', z: 20,
+            formatter: fmt(last.p, 2),
+            color: '#fff', backgroundColor: chg >= 0 ? UP : DOWN,
+            padding: [3, 6], borderRadius: 3, fontSize: 10, fontWeight: 600
+          },
+          markPoint: { silent: true, data: [] }
         }
-      ],
-      graphic: [{
-        type: 'text', right: 22, top: top - 14,
-        style: {
-          text: fmt(last, 2) + '  ' + fmtPct(chg),
-          fill: chg >= 0 ? UP : DOWN, font: '600 12px sans-serif'
-        }
-      }]
+      ]
     };
+  }
+
+  /* 顶部数据行：鼠标不在图上时显示最新一笔，在图上时跟着光标走 */
+  function trendInfoHTML(meta, idx) {
+    if (!meta || !meta.points.length) return '';
+    var i = idx == null || idx < 0 ? meta.points.length - 1 : Math.min(idx, meta.points.length - 1);
+    var pt = meta.points[i];
+    var pv = meta.pre ? (pt.p / meta.pre - 1) * 100 : 0;
+    var cls = pv > 1e-9 ? 'up' : (pv < -1e-9 ? 'down' : '');
+    var bi = Math.min(meta.buckets.length - 1, Math.max(0, Math.floor(pt.x)));
+    var b = meta.buckets[bi] || { v: 0, cv: 0, ca: 0 };
+    function cell(k, v, c) {
+      return '<span><i>' + k + '</i><b' + (c ? ' class="' + c + '"' : '') + '>' + v + '</b></span>';
+    }
+    return cell('时间', trendClock(Math.floor(pt.x))) +
+      cell('价格', fmt(pt.p, 2), cls) +
+      cell('均价', fmt(pt.avg, 2)) +
+      cell('涨跌', fmtPct(pv), cls) +
+      cell('开', fmt(meta.open, 2)) +
+      cell('高', fmt(meta.high, 2), 'up') +
+      cell('低', fmt(meta.low, 2), 'down') +
+      cell('量', fmtVol(b.cv)) +
+      cell('额', fmtAmt(b.ca));
+  }
+  function updateTrendInfo(inst, idx) {
+    if (!inst.infoDom) return;
+    inst.infoDom.innerHTML = trendInfoHTML(inst.trend, idx);
+  }
+  function installTrendHover(inst) {
+    if (inst.trendHover || !inst.chart) return;
+    inst.trendHover = true;
+    inst.chart.on('updateAxisPointer', function (ev) {
+      if (!isTrend(inst.period) || !inst.trend) return;
+      var ax = ev && ev.axesInfo ? ev.axesInfo[0] : null;
+      if (!ax || ax.axisDim !== 'x' || !isFinite(ax.value)) { updateTrendInfo(inst, -1); return; }
+      updateTrendInfo(inst, nearestPoint(inst.trend.points, Number(ax.value)));
+    });
+    inst.chart.getZr().on('globalout', function () { updateTrendInfo(inst, -1); });
+  }
+
+  /* ---------------- 盘口 + 最近成交 ----------------
+     分时右侧：五档挂单（看意愿）+ 最近成交（看动作）。
+     数据 3 秒一次，盘中跟着分时一起刷；接口失败就保留上一帧，不清空。 */
+  var BOOK_LABEL = ['一', '二', '三', '四', '五'];
+
+  function bookRow(label, p, v, cls) {
+    if (!p) return '<div class="kb-row"><i>' + label + '</i><em>—</em><b>—</b></div>';
+    return '<div class="kb-row"><i>' + label + '</i><em class="' + cls + '">' + fmt(p, 2) +
+      '</em><b>' + fmtVol(v) + '</b></div>';
+  }
+  function bookClock(at) {
+    var s = String(at || '');
+    return s.length >= 14 ? s.slice(8, 10) + ':' + s.slice(10, 12) + ':' + s.slice(12, 14) : '';
+  }
+  function bookHTML(d) {
+    var pre = d.pre || 0, last = d.last || 0;
+    var pct = pre ? (last / pre - 1) * 100 : 0;
+    var cls = pct > 0 ? 'up' : (pct < 0 ? 'down' : '');
+    var asks = [], bids = [], deals = '', i;
+    /* 卖盘绿、买盘红，与国内行情软件一致 */
+    for (i = 4; i >= 0; i--) {
+      asks.push(bookRow('卖' + BOOK_LABEL[i], d.asks && d.asks[i] && d.asks[i].p,
+                        d.asks && d.asks[i] && d.asks[i].v, 'down'));
+    }
+    for (i = 0; i < 5; i++) {
+      bids.push(bookRow('买' + BOOK_LABEL[i], d.bids && d.bids[i] && d.bids[i].p,
+                        d.bids && d.bids[i] && d.bids[i].v, 'up'));
+    }
+    (d.deals || []).slice(0, 6).forEach(function (x) {
+      var c = x.side === 'B' ? 'up' : (x.side === 'S' ? 'down' : '');
+      deals += '<div class="kb-deal"><i>' + esc(String(x.t || '')) + '</i>' +
+        '<em class="' + c + '">' + fmt(x.p, 2) + '</em><b>' + fmtVol(x.v) + '</b></div>';
+    });
+    var ratioCls = d.ratio > 0 ? 'up' : (d.ratio < 0 ? 'down' : '');
+    return '<div class="kb-head"><span>五档盘口</span>' +
+        '<span class="kb-ratio">委比 <b class="' + ratioCls + '">' +
+        (d.ratio > 0 ? '+' : '') + fmt(d.ratio, 1) + '%</b></span></div>' +
+      '<div class="kb-ladder">' + asks.join('') +
+        '<div class="kb-mid"><b class="' + cls + '">' + fmt(last, 2) + '</b>' +
+        '<em class="' + cls + '">' + fmtPct(pct) + '</em></div>' +
+        bids.join('') + '</div>' +
+      '<div class="kb-sub"><span>最近成交</span><i>' + esc(bookClock(d.at)) + '</i></div>' +
+      '<div class="kb-deals">' +
+        (deals || '<div class="kb-deal"><i>—</i><em>—</em><b>暂无成交</b></div>') + '</div>';
+  }
+  function loadBook(inst) {
+    if (!inst.bookDom || !inst.opts.code) return;
+    fetch('/api/stock/panels?code=' + encodeURIComponent(inst.opts.code) + '&_=' + Date.now(),
+          { cache: 'no-store' })
+      .then(function (r) { return r.json(); })
+      .then(function (j) {
+        if (inst.disposed || !isTrend(inst.period) || !j || !j.ok) return;
+        inst.bookDom.hidden = false;
+        inst.bookDom.innerHTML = bookHTML(j);
+      })
+      .catch(function () { /* 保留上一帧 */ });
+  }
+  function ensureBook(inst, force) {
+    if (!inst.bookDom || !isTrend(inst.period)) return;
+    if (!force && inst.bookAt && Date.now() - inst.bookAt < 4000) return;
+    inst.bookAt = Date.now();
+    if (!inst.bookDom.innerHTML) {
+      inst.bookDom.hidden = false;
+      inst.bookDom.innerHTML = '<div class="kb-loading">盘口加载中…</div>';
+    }
+    loadBook(inst);
   }
 
   /* ---------------- 实例 ---------------- */
@@ -632,10 +908,16 @@
           '<span class="kl-updated"></span>' +
           '<span class="kl-caption">' + esc(options.caption || '前复权 · 日K') + '</span>' +
         '</div>' +
-        '<div class="kl-chart"></div>' +
+        '<div class="kl-trendinfo" hidden></div>' +
+        '<div class="kl-trend-main">' +
+          '<div class="kl-chart"></div>' +
+          '<aside class="kl-book" hidden></aside>' +
+        '</div>' +
         '<div class="kl-state" hidden></div>' +
       '</div>';
     inst.chartDom = container.querySelector('.kl-chart');
+    inst.infoDom = container.querySelector('.kl-trendinfo');
+    inst.bookDom = container.querySelector('.kl-book');
     inst.stateDom = container.querySelector('.kl-state');
     inst.captionDom = container.querySelector('.kl-caption');
     inst.subsDom = container.querySelector('.kl-subs');
@@ -698,15 +980,26 @@
         ? (!inst.data || !inst.data.list || !inst.data.list.length)
         : (!inst.data || !inst.data.length);
       if (empty) {
+        if (inst.infoDom) inst.infoDom.hidden = true;
+        if (inst.bookDom) inst.bookDom.hidden = true;
         showState(isTrend(inst.period) ? '暂无分时数据（非交易时段或该股停牌）'
                                        : '暂无 K 线数据（该股可能停牌或已退市）', false);
         return;
       }
       if (!ensureChart()) return;
       hideState();
+      if (inst.infoDom) inst.infoDom.hidden = !isTrend(inst.period);
+      if (inst.bookDom) inst.bookDom.hidden = !isTrend(inst.period);
       if (inst.captionDom) inst.captionDom.textContent = captionOf();
-      inst.chart.setOption(isTrend(inst.period)
-        ? buildTrendOption(inst, inst.data) : buildOption(inst, inst.data), true);
+      var opt = isTrend(inst.period)
+        ? buildTrendOption(inst, inst.data) : buildOption(inst, inst.data);
+      if (!opt) return;
+      inst.chart.setOption(opt, true);
+      if (isTrend(inst.period)) {
+        installTrendHover(inst);
+        updateTrendInfo(inst, -1);
+        ensureBook(inst);
+      }
       requestAnimationFrame(function () { if (inst.chart) inst.chart.resize(); });
     }
     function load() {
@@ -761,8 +1054,17 @@
     }
     function schedule() {
       if (inst.timer) { clearInterval(inst.timer); inst.timer = null; }
+      if (inst.bookTimer) { clearInterval(inst.bookTimer); inst.bookTimer = null; }
       updateLiveState();
-      if (!inst.live || inst.disposed) return;
+      if (inst.disposed) return;
+      /* 盘口比价格线更需要新鲜：5 秒一刷，且只在分时视图里跑 */
+      if (isTrend(inst.period)) {
+        inst.bookTimer = setInterval(function () {
+          if (inst.disposed) { clearInterval(inst.bookTimer); inst.bookTimer = null; return; }
+          if (inTradingHours() && inst.live) ensureBook(inst, true);
+        }, 5000);
+      }
+      if (!inst.live) return;
       inst.timer = setInterval(function () {
         if (inst.disposed) { clearInterval(inst.timer); inst.timer = null; return; }
         updateLiveState();
@@ -804,6 +1106,7 @@
       inst.disposed = true;
       inst.token++;
       if (inst.timer) { clearInterval(inst.timer); inst.timer = null; }
+      if (inst.bookTimer) { clearInterval(inst.bookTimer); inst.bookTimer = null; }
       if (inst.chart) { try { inst.chart.dispose(); } catch (e) { /* ignore */ } inst.chart = null; }
       if (inst.wrap && inst.onClick) inst.wrap.removeEventListener('click', inst.onClick);
       if (INSTANCES.get(container) === inst) INSTANCES.delete(container);

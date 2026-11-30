@@ -4,6 +4,7 @@
   display: flex; flex-direction: column; width: 100%;
   color: var(--ink, #e8edf7);
   font-family: inherit;
+  container-type: inline-size;
 }
 .kl-toolbar {
   display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
@@ -33,8 +34,84 @@
 .kl-chart { width: 100%; height: 512px; }
 .kl-compact .kl-chart { height: 372px; }
 /* 分时只有主图+量图，没有 MACD 副图，别留一大块空白 */
-.kl-trend .kl-chart { height: 384px; }
-.kl-trend.kl-compact .kl-chart { height: 292px; }
+.kl-trend .kl-chart { height: 356px; }
+.kl-trend.kl-compact .kl-chart { height: 246px; }
+
+/* 分时两栏：左图 + 右盘口 */
+.kl-trend-main { display: flex; gap: 14px; align-items: stretch; }
+.kl-trend-main > .kl-chart { flex: 1 1 auto; min-width: 0; }
+.kl-book {
+  flex: 0 0 214px; width: 214px; box-sizing: border-box;
+  padding: 8px 10px; border: 1px solid #1d2a41; border-radius: 10px;
+  background: rgba(9,14,25,.5);
+  font-size: 10.5px; color: #8493af; font-variant-numeric: tabular-nums;
+}
+.kl-book[hidden] { display: none; }
+.kb-head {
+  display: flex; align-items: baseline; justify-content: space-between;
+  padding-bottom: 6px; border-bottom: 1px solid #162136;
+  color: #b6c2d9; font-size: 10.5px;
+}
+.kb-ratio b { font-weight: 600; }
+.kb-ratio b.up { color: var(--buy, #ff4d6d); }
+.kb-ratio b.down { color: var(--sell, #00e5a0); }
+.kb-ladder { padding: 5px 0 3px; }
+.kb-row {
+  display: grid; grid-template-columns: 30px minmax(0, 1fr) auto;
+  gap: 6px; align-items: baseline; line-height: 1.55;
+}
+.kb-row i { font-style: normal; color: #5f6f8d; font-size: 9.5px; }
+.kb-row em { font-style: normal; font-weight: 600; color: #8493af; }
+.kb-row b { font-weight: 500; color: #b6c2d9; font-size: 9.5px; }
+.kb-row em.up { color: var(--buy, #ff4d6d); }
+.kb-row em.down { color: var(--sell, #00e5a0); }
+.kb-mid {
+  display: flex; align-items: baseline; justify-content: space-between;
+  margin: 4px 0; padding: 4px 7px; border-radius: 5px;
+  background: rgba(56,189,248,.07);
+}
+.kb-mid b { font-size: 13px; font-weight: 650; }
+.kb-mid em { font-style: normal; font-size: 10.5px; font-weight: 600; }
+.kb-mid b.up, .kb-mid em.up { color: var(--buy, #ff4d6d); }
+.kb-mid b.down, .kb-mid em.down { color: var(--sell, #00e5a0); }
+.kb-sub {
+  display: flex; align-items: baseline; justify-content: space-between;
+  margin-top: 6px; padding-top: 6px; border-top: 1px solid #162136;
+  color: #b6c2d9;
+}
+.kb-sub i { font-style: normal; color: #5f6f8d; font-size: 9.5px; }
+.kb-deal {
+  display: grid; grid-template-columns: minmax(0, 0.9fr) minmax(0, 1fr) auto;
+  gap: 6px; align-items: baseline; line-height: 1.55;
+}
+.kb-deal i { font-style: normal; color: #6b7b98; font-size: 9.5px; }
+.kb-deal em { font-style: normal; font-weight: 600; color: #8493af; }
+.kb-deal em.up { color: var(--buy, #ff4d6d); }
+.kb-deal em.down { color: var(--sell, #00e5a0); }
+.kb-deal b { font-weight: 500; color: #8493af; font-size: 9.5px; text-align: right; }
+.kb-loading { padding: 24px 0; text-align: center; color: #5f6f8d; }
+
+@media (max-width: 780px) {
+  .kl-trend-main { flex-direction: column; }
+  .kl-book { width: auto; flex: none; }
+}
+/* 卡片本身变窄时也要竖排（弹层、模拟盘里的容器比视口窄） */
+@container (max-width: 720px) {
+  .kl-trend-main { flex-direction: column; }
+  .kl-book { width: auto; flex: none; }
+}
+/* 分时顶部数据行：默认最新一笔，鼠标在图上时跟着光标走 */
+.kl-trendinfo {
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 15px;
+  padding: 3px 2px 8px;
+  font-size: 10.5px; color: #6b7b98; font-variant-numeric: tabular-nums;
+}
+.kl-trendinfo[hidden] { display: none; }
+.kl-trendinfo span { display: inline-flex; align-items: baseline; gap: 5px; white-space: nowrap; }
+.kl-trendinfo i { font-style: normal; color: #5f6f8d; font-size: 9.5px; }
+.kl-trendinfo b { font-weight: 600; color: #dbe4f2; font-size: 11px; }
+.kl-trendinfo b.up { color: var(--buy, #ff4d6d); }
+.kl-trendinfo b.down { color: var(--sell, #00e5a0); }
 .kl-state {
   display: flex; align-items: center; justify-content: center; gap: 9px;
   min-height: 110px; margin-top: 6px; padding: 14px;
