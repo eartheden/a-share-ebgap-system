@@ -326,8 +326,85 @@
 .dg-empty { margin: 0; padding: 22px 0; text-align: center; color: var(--ink3); font-size: 12px; }
 .dg-clear { appearance: none; border: 1px solid var(--line); border-radius: 4px; background: transparent; color: var(--acc); font: inherit; font-size: 10px; padding: 2px 6px; cursor: pointer; margin-left: 6px; }
 
-/* 我的龙头持仓：打板账本，连板/封单/涨停原因是下单时冻结的快照 */
-.dg-hold-card { margin-top: 16px; }
+/* ============================================================
+   我的龙头持仓 · 虚幻科技感
+   深空底 + 霓虹青光晕 + 玻璃卡片；红涨绿跌语义不变。
+   ============================================================ */
+.dg-hold-card {
+  margin: 0 0 14px; position: relative; overflow: hidden;
+  border: 1px solid rgba(94,234,212,.22); border-radius: 12px;
+  background:
+    radial-gradient(900px 180px at 12% -40%, rgba(56,189,248,.16), transparent 70%),
+    radial-gradient(700px 200px at 92% 0%, rgba(94,234,212,.12), transparent 70%),
+    linear-gradient(180deg, rgba(16,28,48,.92), rgba(9,16,28,.94));
+  box-shadow: 0 0 0 1px rgba(94,234,212,.05) inset, 0 10px 34px rgba(0,0,0,.28);
+}
+.dg-hold-card:before {
+  content: ''; position: absolute; inset: 0; pointer-events: none; opacity: .35;
+  background-image: linear-gradient(rgba(94,234,212,.05) 1px, transparent 1px),
+                    linear-gradient(90deg, rgba(94,234,212,.05) 1px, transparent 1px);
+  background-size: 26px 26px;
+  mask-image: linear-gradient(180deg, #000, transparent 78%);
+  -webkit-mask-image: linear-gradient(180deg, #000, transparent 78%);
+}
+.dg-hold-card .dg-card-h { position: relative; padding: 13px 16px 8px; border-bottom: 1px solid rgba(94,234,212,.14); }
+.dg-hold-card .dg-card-h h2 {
+  font-size: 14px; letter-spacing: .6px; color: #ccfff5;
+  text-shadow: 0 0 14px rgba(94,234,212,.45);
+}
+.dg-hold-card .dg-card-h h2:before {
+  content: ''; display: inline-block; width: 7px; height: 7px; margin-right: 9px;
+  border-radius: 50%; background: #5eead4; box-shadow: 0 0 10px #5eead4, 0 0 20px rgba(94,234,212,.6);
+  vertical-align: 1px;
+}
+.dg-hold-card > .dg-hold { position: relative; padding: 12px 16px 14px; }
+
+/* KPI 玻璃卡 */
+.dg-hold-kpis {
+  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-bottom: 14px;
+}
+.dg-kpi {
+  padding: 11px 13px; border-radius: 10px;
+  border: 1px solid rgba(94,234,212,.16);
+  background: linear-gradient(160deg, rgba(94,234,212,.08), rgba(9,16,28,.35));
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.04);
+  backdrop-filter: blur(4px);
+}
+.dg-kpi i { display: block; font-style: normal; font-size: 10.5px; color: #7fd8c8; letter-spacing: .3px; }
+.dg-kpi b {
+  display: block; margin: 7px 0 5px; font-family: var(--mono); font-size: 22px;
+  font-weight: 650; color: #e8fbff; text-shadow: 0 0 16px rgba(94,234,212,.3); line-height: 1;
+}
+.dg-kpi em { display: block; font-style: normal; font-size: 10px; color: var(--ink3); line-height: 1.5; }
+.dg-kpi.up b { color: #ff8fa3; text-shadow: 0 0 16px rgba(255,107,129,.4); }
+.dg-kpi.down b { color: #26c281; text-shadow: 0 0 16px rgba(38,194,129,.35); }
+
+/* 环形数据图 */
+.dg-rings {
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-bottom: 14px;
+}
+.dg-ring {
+  display: flex; flex-direction: column; align-items: center; padding: 12px 8px 10px;
+  border: 1px solid rgba(94,234,212,.12); border-radius: 10px;
+  background: radial-gradient(circle at 50% 30%, rgba(94,234,212,.07), rgba(9,16,28,.3));
+}
+.dg-ring-svg { position: relative; width: 96px; height: 96px; }
+.dg-ring-svg svg { width: 100%; height: 100%; overflow: visible; }
+.dg-ring-bg { fill: none; stroke: rgba(94,234,212,.12); stroke-width: 8; }
+.dg-ring-fg {
+  fill: none; stroke-width: 8; stroke-linecap: round;
+  filter: drop-shadow(0 0 5px currentColor);
+  transition: stroke-dasharray .5s ease;
+}
+.dg-ring-val {
+  position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+  font-family: var(--mono); font-size: 18px; font-weight: 650;
+}
+.dg-ring-lab { margin-top: 4px; font-size: 11px; color: #b6f2e6; letter-spacing: .5px; }
+.dg-ring-sub { margin-top: 3px; font-size: 9.5px; color: var(--ink4); }
+
+/* 持仓表在虚幻卡内 */
+.dg-hold-card .dg-tablewrap { border: 1px solid rgba(94,234,212,.12); border-radius: 8px; }
 .dg-hold-table { min-width: 1080px; }
 .dg-hold-table td { vertical-align: top; }
 .dg-hold-name { min-width: 92px; }
@@ -352,4 +429,10 @@
   .dg-table .c-ind, .dg-table .c-theme { display: none; }
   .dg-table th:nth-child(5), .dg-table td:nth-child(5),
   .dg-table th:nth-child(6), .dg-table td:nth-child(6) { display: none; }
+  .dg-hold-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .dg-rings { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .dg-ring-svg { width: 78px; height: 78px; }
+}
+@media (max-width: 520px) {
+  .dg-hold-kpis, .dg-rings { grid-template-columns: minmax(0, 1fr); }
 }

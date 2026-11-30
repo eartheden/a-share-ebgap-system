@@ -53,6 +53,10 @@
         '<div><h1>龙头战法</h1><p class="dg-sub">温度 → 主线 → 梯队 → 定版清单 → 次日回验 · 决策闭环</p></div>' +
         '<button class="dg-btn main" id="dg-gen">生成今日清单</button>' +
         '</div>' +
+        '<section class="dg-card dg-hold-card"><div class="dg-card-h">' +
+        '<h2>我的龙头持仓 · 战绩</h2>' +
+        '<span>账面模拟 · 选出的标的是否赚钱，先看这里</span></div>' +
+        '<div id="dg-hold" class="dg-hold"></div></section>' +
         '<div class="dg-temp" id="dg-temp"></div>' +
         '<div class="dg-analog" id="dg-analog"></div>' +
         '<div class="dg-main">' +
@@ -72,11 +76,7 @@
         '<div id="dg-watch" class="dg-watch"></div></section>' +
         '<section class="dg-card"><div class="dg-card-h">' +
         '<h2>候选清单</h2><span id="dg-pick-meta"></span></div>' +
-        '<div id="dg-picks" class="dg-picks"></div></section>' +
-        '<section class="dg-card dg-hold-card"><div class="dg-card-h">' +
-        '<h2>我的龙头持仓</h2>' +
-        '<span>打板开仓 · 连板 / 封单 / 炸板 / 涨停原因下单时冻结</span></div>' +
-        '<div id="dg-hold" class="dg-hold"></div></section>';
+        '<div id="dg-picks" class="dg-picks"></div></section>';
 
       v.dataset.built = '1';
       /* 一次委托，paintPicks 重建 DOM 也不会重复绑定 */
@@ -702,6 +702,60 @@
   /* ---------------- 我的龙头持仓 ----------------
      只显示 source='dragon' 的仓位，数据来自 paper 模块的全量 S.trades。
      下单时冻结的涨停快照存在 meta 里，这里原样渲染，不随行情改写。 */
+
+  /* 战绩统计：回答「选出的龙头标的到底能不能赚钱」。
+     口径参考 vibe-astock 交易日志：笔数 / 胜率 / 平均每笔 / 最好最差 / 净盈亏，
+     胜率不算持平，样本少标注，盈亏比用平均盈利÷平均亏损。 */
+  function holdStats(rows) {
+    var open = [], closed = [], floatPnl = 0, cost = 0, mv = 0;
+    rows.forEach(function (t) {
+      if (t.status === 'open') {
+        var cur = num(t._cur);
+        var pnl = (cur - num(t.buyPrice)) * num(t.shares);
+        floatPnl += pnl; cost += num(t.buyPrice) * num(t.shares); mv += cur * num(t.shares);
+        open.push({ t: t, ret: num(t.buyPrice) > 0 ? (cur / num(t.buyPrice) - 1) * 100 : 0, pnl: pnl });
+      } else {
+        closed.push({ t: t, ret: num(t.result), pnl: num(t.pnl) });
+      }
+    });
+    var wins = 0, losses = 0, flat = 0, winSum = 0, lossSum = 0, realized = 0, best = null, worst = null;
+    closed.forEach(function (x) {
+      realized += x.pnl;
+      if (x.ret > 0) { wins++; winSum += x.pnl; }
+      else if (x.ret < 0) { losses++; lossSum += Math.abs(x.pnl); }
+      else flat++;
+      if (!best || x.ret > best.ret) best = x;
+      if (!worst || x.ret < worst.ret) worst = x;
+    });
+    var decided = wins + losses;
+    var pf = (winSum && lossSum) ? winSum / lossSum : (winSum && !lossSum ? Infinity : null);
+    return {
+      open: open, closed: closed, floatPnl: floatPnl, realized: realized,
+      total: floatPnl + realized, cost: cost, mv: mv,
+      winRate: decided ? wins / decided * 100 : null, wins: wins, losses: losses, flat: flat,
+      avgWin: wins ? winSum / wins : null, avgLoss: losses ? lossSum / losses : null,
+      avgPer: closed.length ? realized / closed.length : null,
+      pf: pf, best: best, worst: worst,
+      small: decided < 5
+    };
+  }
+
+  /* 内联 SVG 环形进度（零依赖、不引 CDN）。pct 为 0-100，超过 100 截断显示。 */
+  function ring(label, value, sub, tone, ratio) {
+    var r = 42, circ = 2 * Math.PI * r;
+    var p = Math.max(0, Math.min(100, ratio == null ? 0 : ratio));
+    var dash = (circ * p / 100).toFixed(1) + ' ' + circ.toFixed(1);
+    var color = tone === 'up' ? '#ff6b81' : tone === 'down' ? '#26c281' : '#5eead4';
+    return '<div class="dg-ring"><div class="dg-ring-svg">' +
+      '<svg viewBox="0 0 100 100" aria-hidden="true">' +
+      '<circle class="dg-ring-bg" cx="50" cy="50" r="' + r + '"></circle>' +
+      '<circle class="dg-ring-fg" cx="50" cy="50" r="' + r + '" stroke="' + color +
+        '" style="color:' + color + '" stroke-dasharray="' + dash + '" transform="rotate(-90 50 50)"></circle>' +
+      '</svg><div class="dg-ring-val" style="color:' + color + '">' + esc(value) + '</div></div>' +
+      '<div class="dg-ring-lab">' + esc(label) + '</div>' +
+      (sub ? '<div class="dg-ring-sub">' + esc(sub) + '</div>' : '') + '</div>';
+  }
+
   function paintHold() {
     var box = $('dg-hold');
     if (!box) return;
@@ -710,10 +764,51 @@
       try { rows = EB_PAPER.holdings('dragon'); } catch (e) { rows = []; }
     }
     if (!rows.length) {
-      box.innerHTML = '<p class="dg-empty">龙头战法账本还是空的。从上方候选清单点「虚拟买入」，' +
+      box.innerHTML = '<div class="dg-hold-kpis">' +
+        '<div class="dg-kpi"><i>累计净盈亏</i><b>—</b><em>暂无打板记录</em></div>' +
+        '<div class="dg-kpi"><i>胜率</i><b>—</b><em>平仓后开始统计</em></div>' +
+        '<div class="dg-kpi"><i>盈亏比</i><b>—</b><em>平均盈利 / 平均亏损</em></div>' +
+        '<div class="dg-kpi"><i>持仓 / 已平</i><b>0 / 0</b><em>选股账本不在这里</em></div>' +
+        '</div>' +
+        '<p class="dg-empty">龙头战法账本还是空的。从候选清单点「虚拟买入」，' +
         '下单那一刻的连板、封单、炸板与涨停原因会一起冻结在这里，和选股引擎账本互不干扰。</p>';
       return;
     }
+    var st = holdStats(rows);
+    var kpiHtml = '<div class="dg-hold-kpis">' +
+      '<div class="dg-kpi ' + (st.total > 0 ? 'up' : st.total < 0 ? 'down' : '') + '"><i>累计净盈亏（账面）</i>' +
+      '<b>' + money(st.total) + '</b><em>浮动 ' + money(st.floatPnl) + ' · 已实现 ' + money(st.realized) + '</em></div>' +
+      '<div class="dg-kpi"><i>胜率' + (st.small ? ' · 样本少' : '') + '</i>' +
+      '<b>' + (st.winRate == null ? '—' : fx(st.winRate, 0) + '%') + '</b>' +
+      '<em>' + st.wins + ' 胜 / ' + st.losses + ' 负' + (st.flat ? ' · ' + st.flat + ' 平' : '') + ' · 持平不算胜</em></div>' +
+      '<div class="dg-kpi"><i>盈亏比</i>' +
+      '<b>' + (st.pf == null ? '—' : (isFinite(st.pf) ? fx(st.pf, 2) + ' : 1' : '∞')) + '</b>' +
+      '<em>均盈 ' + (st.avgWin == null ? '—' : money(st.avgWin)) + ' · 均亏 ' + (st.avgLoss == null ? '—' : money(st.avgLoss)) + '</em></div>' +
+      '<div class="dg-kpi"><i>持仓 / 已平 · 平均每笔</i>' +
+      '<b>' + st.open.length + ' / ' + st.closed.length + '</b>' +
+      '<em>平均每笔 ' + (st.avgPer == null ? '—' : money(st.avgPer)) +
+        ' · 最佳 ' + (st.best ? pct(st.best.ret) : '—') + ' / 最差 ' + (st.worst ? pct(st.worst.ret) : '—') + '</em></div>' +
+      '</div>';
+    /* 三个环形图：胜率 / 盈亏分布 / 板位结构。
+       板位结构用连板数分档（首板、2板、3板+），一眼看出选出的票在高位还是低位。 */
+    var board1 = 0, board2 = 0, board3 = 0;
+    rows.forEach(function (t) {
+      var b = num(t.meta && (t.meta.board_num != null ? t.meta.board_num : t.meta.board));
+      if (b >= 3) board3++; else if (b === 2) board2++; else board1++;
+    });
+    var decided = st.wins + st.losses;
+    var rings = '<div class="dg-rings">' +
+      ring('胜率', st.winRate == null ? '—' : fx(st.winRate, 0) + '%',
+        st.winRate == null ? '平仓后得知' : st.wins + ' 胜 / ' + decided + ' 笔',
+        st.winRate == null ? 'cyan' : st.winRate >= 50 ? 'up' : 'down', st.winRate) +
+      ring('盈利占比', decided ? fx(st.wins / decided * 100, 0) + '%' : '—',
+        '已平仓 ' + st.closed.length + ' 笔', decided ? (st.wins / decided * 100) : null,
+        decided ? (st.wins / decided * 100) : 0) +
+      ring('3板+ 占比', rows.length ? fx(board3 / rows.length * 100, 0) + '%' : '—',
+        '首板 ' + board1 + ' · 2板 ' + board2 + ' · 3板+ ' + board3,
+        'cyan', rows.length ? board3 / rows.length * 100 : 0) +
+      '</div>';
+
     function m(t, k) { return t.meta && t.meta[k] != null ? t.meta[k] : null; }
     function cell(t) {
       var open = t.status === 'open';
@@ -752,9 +847,10 @@
       '<th class="dg-hold-reason">涨停原因（下单时冻结）</th>' +
       '<th class="num">买入</th><th class="num">现价</th><th class="num">盈亏</th><th>纪律</th><th class="c-act"></th>' +
       '</tr></thead><tbody>';
-    box.innerHTML = head + rows.map(cell).join('') + '</tbody></table></div>' +
+    box.innerHTML = kpiHtml + rings + head + rows.map(cell).join('') + '</tbody></table></div>' +
       '<p class="dg-hold-foot">快照为买入瞬间的涨停数据，平仓后仍原样留存，用于复盘当时为何打板。' +
-      '盈亏按最新行情估算，口径与「推荐引擎持仓」各自独立。</p>';
+      '胜率不含持平单、样本少于 5 笔标注「样本少」；盈亏按最新行情估算，口径与「推荐引擎持仓」各自独立。' +
+      '这是账面模拟，不是策略回测。</p>';
   }
 
   /* 点个股 → 直接跳到个股分析页。
