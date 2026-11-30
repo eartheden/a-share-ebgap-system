@@ -326,6 +326,17 @@
 .dg-empty { margin: 0; padding: 22px 0; text-align: center; color: var(--ink3); font-size: 12px; }
 .dg-clear { appearance: none; border: 1px solid var(--line); border-radius: 4px; background: transparent; color: var(--acc); font: inherit; font-size: 10px; padding: 2px 6px; cursor: pointer; margin-left: 6px; }
 
+/* 我的龙头持仓：打板账本，连板/封单/涨停原因是下单时冻结的快照 */
+.dg-hold-card { margin-top: 16px; }
+.dg-hold-table { min-width: 1080px; }
+.dg-hold-table td { vertical-align: top; }
+.dg-hold-name { min-width: 92px; }
+.dg-hold-reason { max-width: 240px; font-size: 10.5px; color: var(--ink3); line-height: 1.55; }
+.dg-hold-reason { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dg-hold-closed { opacity: .55; }
+.dg-hold-foot { margin: 10px 2px 0; font-size: 10.5px; color: var(--ink4); line-height: 1.6; }
+.dg-down { color: #26c281; }
+
 @media (max-width: 1240px) {
   /* minmax(0,1fr) 而不是 1fr：1fr 的最小值是 min-content，
      行业名带 nowrap 时会把卡片顶成 554px，手机出现横向溢出 */

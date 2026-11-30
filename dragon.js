@@ -24,6 +24,12 @@
   }
   function fx(v, d) { var n = Number(v); return isFinite(n) ? n.toFixed(d == null ? 2 : d) : '—'; }
   function pct(v) { var n = Number(v); return isFinite(n) ? (n > 0 ? '+' : '') + n.toFixed(2) + '%' : '—'; }
+  function num(v) { var n = Number(v); return isFinite(n) ? n : 0; }
+  function money(v) {
+    var n = num(v);
+    return Math.abs(n) >= 1e8 ? (n / 1e8).toFixed(2) + ' 亿'
+      : Math.abs(n) >= 1e4 ? (n / 1e4).toFixed(2) + ' 万' : n.toFixed(0) + ' 元';
+  }
   function api(path, body) {
     var opt = { cache: 'no-store' };
     if (body !== undefined) {
@@ -66,7 +72,11 @@
         '<div id="dg-watch" class="dg-watch"></div></section>' +
         '<section class="dg-card"><div class="dg-card-h">' +
         '<h2>候选清单</h2><span id="dg-pick-meta"></span></div>' +
-        '<div id="dg-picks" class="dg-picks"></div></section>';
+        '<div id="dg-picks" class="dg-picks"></div></section>' +
+        '<section class="dg-card dg-hold-card"><div class="dg-card-h">' +
+        '<h2>我的龙头持仓</h2>' +
+        '<span>打板开仓 · 连板 / 封单 / 炸板 / 涨停原因下单时冻结</span></div>' +
+        '<div id="dg-hold" class="dg-hold"></div></section>';
 
       v.dataset.built = '1';
       /* 一次委托，paintPicks 重建 DOM 也不会重复绑定 */
@@ -114,6 +124,31 @@
         if ((b = e.target.closest('[data-kline]'))) {
           var p2 = S.picks.filter(function (x) { return x.code === b.getAttribute('data-kline'); })[0];
           if (p2) openDetail(p2);
+          return;
+        }
+        /* 龙头持仓行内操作：平仓 / 看图 / 跳个股分析 */
+        if ((b = e.target.closest('[data-hold-act]'))) {
+          var hid = +b.getAttribute('data-hid');
+          var ha = b.getAttribute('data-hold-act');
+          if (ha === 'close') {
+            if (window.confirm('确认按最新价平掉这笔龙头持仓？')) {
+              if (window.EB_PAPER && EB_PAPER.close) { EB_PAPER.close(hid); setTimeout(paintHold, 700); }
+            }
+          } else if (ha === 'analyze') {
+            var hc = b.getAttribute('data-code');
+            if (window.EB_APP && EB_APP.show) {
+              history.pushState({ view: 'stock' }, '', '#stock=' + hc);
+              EB_APP.show('stock');
+            }
+          } else if (ha === 'kline') {
+            var hrow = (window.EB_PAPER && EB_PAPER.holdings ? EB_PAPER.holdings('dragon') : [])
+              .filter(function (x) { return x.id === hid; })[0];
+            if (hrow) {
+              var q = { code: hrow.code, name: hrow.name, board_num: null };
+              openDetail(q);
+            }
+          }
+          return;
         }
       });
     }
@@ -125,6 +160,10 @@
   function load() {
     if (S.loading) return;
     S.loading = true;
+    /* 龙头持仓来自 paper 模块的数据层，进本页时先确保它加载过 */
+    if (window.EB_PAPER && EB_PAPER.ensureLoaded) {
+      try { EB_PAPER.ensureLoaded().then(paintHold).catch(function () {}); } catch (e) { /* ignore */ }
+    }
     Promise.all([
       api('/api/dragon/overview'),
       api('/api/dragon/watch'),
@@ -197,6 +236,7 @@
     paintLadderH();
     paintWatch();
     paintPicks();
+    paintHold();
   }
 
   var TEMP_STAGES = ['冰点', '启动', '发酵', '高潮', '过热', '退潮'];
@@ -659,6 +699,64 @@
     box.innerHTML = html;
   }
 
+  /* ---------------- 我的龙头持仓 ----------------
+     只显示 source='dragon' 的仓位，数据来自 paper 模块的全量 S.trades。
+     下单时冻结的涨停快照存在 meta 里，这里原样渲染，不随行情改写。 */
+  function paintHold() {
+    var box = $('dg-hold');
+    if (!box) return;
+    var rows = [];
+    if (window.EB_PAPER && EB_PAPER.holdings) {
+      try { rows = EB_PAPER.holdings('dragon'); } catch (e) { rows = []; }
+    }
+    if (!rows.length) {
+      box.innerHTML = '<p class="dg-empty">龙头战法账本还是空的。从上方候选清单点「虚拟买入」，' +
+        '下单那一刻的连板、封单、炸板与涨停原因会一起冻结在这里，和选股引擎账本互不干扰。</p>';
+      return;
+    }
+    function m(t, k) { return t.meta && t.meta[k] != null ? t.meta[k] : null; }
+    function cell(t) {
+      var open = t.status === 'open';
+      var cur = open ? num(t._cur) : num(t.closePrice);
+      var ret = open ? (cur / t.buyPrice - 1) * 100 : num(t.result);
+      var pnl = open ? (cur - t.buyPrice) * t.shares : num(t.pnl);
+      var board = num(m(t, 'board_num'));
+      var fund = num(m(t, 'fund'));
+      var zbc = m(t, 'zbc');
+      var fbt = m(t, 'fbt');
+      var reason = m(t, 'reason');
+      var cls = open ? (ret > 0 ? 'dg-up' : ret < 0 ? 'dg-down' : '') : 'dg-out';
+      return '<tr' + (open ? '' : ' class="dg-hold-closed"') + '>' +
+        '<td><b>' + esc(t.name) + '</b><br><span class="dg-code">' + esc(t.code) + '</span></td>' +
+        '<td><span class="dg-board' + (board >= 3 ? ' hi' : '') + '">' +
+          (board > 0 ? fx(board, 0) + ' 板' : '首板') + '</span></td>' +
+        '<td>' + (fund > 0 ? fx(fund, 2) + ' 亿' : '—') + '</td>' +
+        '<td>' + (zbc != null ? fx(zbc, 0) + ' 次' : '—') + '</td>' +
+        '<td>' + (fbt ? esc(String(fbt).slice(-8)) : '—') + '</td>' +
+        '<td class="dg-hold-reason" title="' + esc(reason || '') + '">' + esc(reason || '—') + '</td>' +
+        '<td class="num">' + fx(t.buyPrice) + '<br><span class="dg-code">' + esc(t.buyDate || '') + '</span></td>' +
+        '<td class="num">' + fx(cur) + '</td>' +
+        '<td class="num ' + cls + '"><b>' + pct(ret) + '</b><br><span class="dg-code">' + money(pnl) + '</span></td>' +
+        '<td class="num">' + esc(t.hold || '—') + '</td>' +
+        '<td class="c-act"><span class="dg-acts">' +
+          '<button type="button" class="dg-btn mini ghost" data-hold-act="kline" data-hid="' + t.id +
+            '" title="看 K 线">K</button>' +
+          (open ? '<button type="button" class="dg-btn mini" data-hold-act="close" data-hid="' + t.id +
+            '" title="按最新价平仓">平仓</button>' : '<span class="dg-code">已平</span>') +
+          '<button type="button" class="dg-btn mini ghost" data-hold-act="analyze" data-hid="' + t.id +
+            '" data-code="' + esc(t.code) + '" title="跳个股分析">分析</button>' +
+        '</span></td></tr>';
+    }
+    var head = '<div class="dg-tablewrap"><table class="dg-table dg-hold-table"><thead><tr>' +
+      '<th class="dg-hold-name">标的</th><th>连板</th><th>封单</th><th>炸板</th><th>首封</th>' +
+      '<th class="dg-hold-reason">涨停原因（下单时冻结）</th>' +
+      '<th class="num">买入</th><th class="num">现价</th><th class="num">盈亏</th><th>纪律</th><th class="c-act"></th>' +
+      '</tr></thead><tbody>';
+    box.innerHTML = head + rows.map(cell).join('') + '</tbody></table></div>' +
+      '<p class="dg-hold-foot">快照为买入瞬间的涨停数据，平仓后仍原样留存，用于复盘当时为何打板。' +
+      '盈亏按最新行情估算，口径与「推荐引擎持仓」各自独立。</p>';
+  }
+
   /* 点个股 → 直接跳到个股分析页。
      顺序有讲究：先把 hash 换成 #stock=代码，再切视图——app.js 的 show() 会保留
      =参数，个股页的 renderView() 又从 hash 里取代码，于是只发一次请求，
@@ -694,7 +792,7 @@
 
   function buyOne(p, btn) {
     if (!window.EB_PAPER || typeof EB_PAPER.buy !== 'function') {
-      window.alert('虚拟持仓模块未加载'); return;
+      window.alert('持仓模块未加载'); return;
     }
     if (EB_PAPER.findOpen && EB_PAPER.findOpen(p.code, 'dragon')) {
       window.alert('「' + p.name + '」在龙头战法账本里已有持仓（选股账本仍可另开）'); return;
@@ -721,7 +819,7 @@
     };
     btn.disabled = true; btn.textContent = '买入中…';
     try {
-      EB_PAPER.buy(pick, { source: 'dragon', meta: meta, hz: 'S' });
+      EB_PAPER.buy(pick, { source: 'dragon', meta: meta, hz: 'S', onDone: paintHold });
       btn.textContent = '已买入';
       setTimeout(function () { btn.disabled = false; btn.textContent = '虚拟买入'; }, 1200);
     } catch (e) {

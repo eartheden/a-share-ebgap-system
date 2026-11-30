@@ -1,5 +1,5 @@
 /* ============================================================
-   09 · 虚拟持仓 · 模拟交易台  (paper.js)
+   09 · 推荐引擎持仓 · 模拟交易台  (paper.js)
    ------------------------------------------------------------
    从 picker.js 里抽出来的独立模块，负责：
      · 持仓数据的读写（账号数据库 /api/paper/*，按 user_id 隔离；本地快照仅作显示缓存）
@@ -14,7 +14,7 @@
 
   /* 本地快照与内存状态都必须按会员隔离：同一台电脑换账号登录时，既不能把
      上一个会员的持仓显示给下一个人，也不能把它的本地快照当成新会员的数据
-     补传进数据库（虚拟持仓是个人资产，串号比样式问题严重得多）。 */
+     补传进数据库（持仓是个人资产，串号比样式问题严重得多）。 */
   function curUid() {
     var m = window.EB_AUTH && window.EB_AUTH.me && window.EB_AUTH.me();
     return m && m.id ? String(m.id) : 'anon';
@@ -449,22 +449,17 @@
   }
 
   /* ---------------- 骨架 ---------------- */
-  function bookShell(src, title, desc) {
-    return '<section class="pp-book pp-book-' + src + '" data-src="' + src + '">' +
-      '<div class="pp-book-h"><div><h2>' + title + '</h2><p>' + desc + '</p></div>' +
-      '<span class="pp-book-n" data-n>—</span></div>' +
-      '<div class="pp-book-kpis"></div>' +
-      '<div class="pp-book-table"></div>' +
-      '</section>';
-  }
+  /* 本模块只展示选股引擎（picker）开仓的持仓。
+     龙头战法的打板持仓在「龙头战法」模块里展示，不在这里混账。
+     数据层 S.trades 仍保留全量——龙头买入判重 findOpen(code,'dragon') 要用。 */
 
   function mount() {
     var box = el('v-paper');
     if (!box || S.mounted) return;
     box.innerHTML =
-      '<div class="vhead"><h1>虚拟持仓 · 模拟交易台</h1>' +
-      '<p class="sub">两个账本分开记账：选股引擎按建议买区与止损/双目标管理，龙头战法按打板口径开仓并原样留存当时的连板、封单、炸板与涨停原因。' +
-      '各自算盈亏，按最新行情执行纪律；点开任意一笔看 K 线与买入点，需要深挖时一键跳到个股分析。所有记录写进你账号的数据库，跟着账号走——换台电脑登录一样能看到，别的会员看不到。</p></div>' +
+      '<div class="vhead"><h1>推荐引擎持仓 · 模拟交易台</h1>' +
+      '<p class="sub">这里只记选股引擎按建议买区与止损/双目标开的仓位，按最新行情执行纪律；点开任意一笔看 K 线与买入点，需要深挖时一键跳到个股分析。' +
+      '龙头战法的打板持仓（连板 / 封单 / 涨停原因）在「龙头战法」模块里单独管理。所有记录写进你账号的数据库，跟着账号走——换台电脑登录一样能看到，别的会员看不到。</p></div>' +
       '<div class="pp-topbar">' +
       '<button class="pp-btn pp-btn-main" id="pp-sync">同步最新报价</button>' +
       '<button class="pp-btn" id="pp-csv">导出 CSV</button>' +
@@ -488,10 +483,12 @@
       '</select>' +
       '<span class="pp-count" id="pp-count">—</span>' +
       '</div>' +
-      '<div class="pp-books">' +
-      bookShell('picker', '选股引擎账本', '候选卡「虚拟买入」开仓 · 建议买区 / 止损 / 双目标') +
-      bookShell('dragon', '龙头战法账本', '打板开仓 · 连板 / 封单 / 炸板 / 首封 / 涨停原因原样留存') +
-      '</div>' +
+      '<section class="pp-book pp-book-picker" data-src="picker">' +
+      '<div class="pp-book-h"><div><h2>选股引擎账本</h2><p>候选卡「虚拟买入」开仓 · 建议买区 / 止损 / 双目标</p></div>' +
+      '<span class="pp-book-n" data-n>—</span></div>' +
+      '<div class="pp-book-kpis"></div>' +
+      '<div class="pp-book-table"></div>' +
+      '</section>' +
       '<div class="pp-cols" id="pp-cols"></div>' +
       '<div id="pp-closed"></div>' +
       '<div class="pp-drawer" id="pp-drawer"></div>';
@@ -515,10 +512,10 @@
       render();
     });
     var q = el('pp-q');
-    q.addEventListener('input', function () { S.q = this.value.trim(); renderBooks(stats()); });
+    q.addEventListener('input', function () { S.q = this.value.trim(); renderBooks(stats(pickerRows()), pickerRows()); });
     el('pp-sort').addEventListener('change', function () {
       S.sort = { k: this.value, dir: this.value === 'buy' ? -1 : -1 };
-      renderBooks(stats());
+      renderBooks(stats(pickerRows()), pickerRows());
     });
 
     /* 行内操作 + 点行打开抽屉（事件委托，避免每次渲染重复绑定） */
@@ -545,12 +542,18 @@
   }
 
   /* ---------------- 渲染 ---------------- */
+  /* 本页只统计/展示选股账本；dragon 账本由龙头战法模块自己渲染 */
+  function pickerRows() {
+    return S.trades.filter(function (t) { return bookOf(t) === 'picker'; });
+  }
+
   function render() {
     mount();
-    var st = stats();
-    renderNote(st);
+    var rows = pickerRows();
+    var st = stats(rows);
+    renderNote(st, rows.length);
     renderAlerts(st);
-    renderBooks(st);
+    renderBooks(st, rows);
     renderCols(st);
     renderClosed(st);
     /* 抽屉开着时：若这笔已被自动平仓（tick 触发止损/止盈），整块重建，
@@ -563,28 +566,27 @@
     }
   }
 
-  function renderNote(st) {
+  function renderNote(st, n) {
     var box = el('pp-note');
     if (!box) return;
     var age = S.quoteAt ? Math.round((Date.now() - S.quoteAt) / 1000) : null;
     var text;
     if (S.error) text = '数据库未连接（' + S.error + '），当前显示浏览器缓存';
-    else if (!S.trades.length) text = '还没有记录';
+    else if (!n) text = '还没有记录';
     else text = '报价' + (age == null ? '—' : age < 90 ? '刚刚同步' : Math.round(age / 60) + ' 分钟前同步') +
       ' · 自动同步间隔 ' + (AUTO_MS / 1000) + ' 秒';
     box.innerHTML = '<i></i>' + esc(text);
     box.classList.toggle('stale', !!(S.error || (age != null && age > AUTO_MS * 3 / 1000)));
   }
 
-  /* 每个账本独立算一份概览，不共用一个「总盈亏」把两套纪律混在一起 */
-  function renderBooks(st) {
-    ['picker', 'dragon'].forEach(function (src) {
-      var rows = S.trades.filter(function (t) { return bookOf(t) === src; });
-      renderKpis(stats(rows), src);
-      var n = document.querySelector('.pp-book[data-src="' + src + '"] [data-n]');
-      if (n) n.textContent = rows.length + ' 笔';
-      renderTableOnly(st, src);
-    });
+  /* 只渲染选股账本，与龙头战法模块彻底分开 */
+  function renderBooks(st, rows) {
+    rows = rows || pickerRows();
+    st = st || stats(rows);
+    renderKpis(st, 'picker');
+    var n = document.querySelector('.pp-book[data-src="picker"] [data-n]');
+    if (n) n.textContent = rows.length + ' 笔';
+    renderTableOnly(st, 'picker');
   }
 
   function renderKpis(st, src) {
@@ -652,17 +654,13 @@
     var cnt = el('pp-count');
     if (!box) return;
     var rows = rowsOf(st, src);
-    if (cnt && src === 'picker') cnt.textContent = S.trades.length + ' 条记录';
+    if (cnt && src === 'picker') cnt.textContent = pickerRows().length + ' 条记录';
 
     var dragon = src === 'dragon';
-    if (!S.trades.some(function (t) { return bookOf(t) === src; })) {
-      box.innerHTML = '<div class="pp-empty"><b>' +
-        (dragon ? '龙头战法账本还是空的。' : '选股引擎账本还是空的。') + '</b><br>' +
-        (dragon
-          ? '去「龙头战法」从定版候选里点「虚拟买入」，下单时的连板、封单、炸板、涨停原因会一起冻结在这里。'
-          : '去「选股引擎」挑一只，点候选卡上的「虚拟买入」按建议仓位开仓。') +
-        '<br><button class="pp-btn" data-act="go-' + (dragon ? 'dragon' : 'pick') + '">' +
-        (dragon ? '去龙头战法 →' : '去选股引擎 →') + '</button></div>';
+    if (!pickerRows().length) {
+      box.innerHTML = '<div class="pp-empty"><b>选股引擎账本还是空的。</b><br>' +
+        '去「选股引擎」挑一只，点候选卡上的「虚拟买入」按建议仓位开仓。' +
+        '<br><button class="pp-btn" data-act="go-pick">去选股引擎 →</button></div>';
       return;
     }
     if (!rows.length) {
@@ -971,8 +969,8 @@
   }
 
   function exportCsv() {
-    if (!S.trades.length) { toast('还没有可导出的记录', 'bad'); return; }
-    var st = stats();
+    if (!pickerRows().length) { toast('还没有可导出的记录', 'bad'); return; }
+    var st = stats(pickerRows());
     var head = ['状态', '档位', '代码', '名称', '行业', '买入价', '买入日', '现价/卖出价', '股数', '成本', '盈亏额', '收益率%', '持有交易日', '建议持有', '止损', '目标T1', '目标T2', '平仓日', '平仓原因', '备注'];
     var lines = [head.join(',')];
     st.open.concat(st.closed).forEach(function (t) {
@@ -1291,6 +1289,23 @@
     pushPrices: pushPrices,
     syncQuotes: syncQuotes,
     state: S,
+    /* 给龙头战法模块取自己的持仓：只返回指定 source 的记录，附当前价与 meta。
+       S.trades 保留全量是为了买入判重；展示按来源隔离。 */
+    holdings: function (source) {
+      var src = source === 'dragon' ? 'dragon' : 'picker';
+      return S.trades.filter(function (t) { return bookOf(t) === src; }).map(function (t) {
+        var copy = {};
+        for (var k in t) if (Object.prototype.hasOwnProperty.call(t, k)) copy[k] = t[k];
+        copy._cur = priceOf(t);
+        return copy;
+      });
+    },
+    /* 确保持仓数据已加载（进 dragon 页时 paper 的 enter 未必被调过） */
+    ensureLoaded: function () {
+      return (S.loaded || S.loading) ? Promise.resolve() : load();
+    },
+    /* 平仓入口：龙头战法模块里的持仓也能就地平仓 */
+    close: function (id) { closeTrade(byId(id)); },
     /* 登出／换账号时由 auth.js 调用：立刻丢掉当前会员的持仓，不等下次进入页面 */
     reset: function () { scopeUid = null; syncScope(); }
   };

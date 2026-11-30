@@ -5,8 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>A股股债利差系统 · Equity Bond Gap Terminal</title>
 <link rel="stylesheet" href="style.css?v=26">
-<link rel="stylesheet" href="dragon.css?v=11">
-<link rel="stylesheet" href="paper.css?v=6">
+<link rel="stylesheet" href="dragon.css?v=12">
+<link rel="stylesheet" href="paper.css?v=7">
 <link rel="stylesheet" href="kline.css?v=5">
 <link rel="stylesheet" href="theme.css?v=10">
 <link rel="stylesheet" href="auth.css?v=8">
@@ -30,7 +30,7 @@
     <button class="navi" data-v="signal" data-perm="view.signal"><i>03</i>建仓提示</button>
     <button class="navi" data-v="alloc" data-perm="view.alloc"><i>04</i>配置建议</button>
     <button class="navi" data-v="pick" data-perm="view.pick"><i>05</i>选股引擎</button>
-    <button class="navi" data-v="paper" data-perm="view.paper"><i>06</i>虚拟持仓</button>
+    <button class="navi" data-v="paper" data-perm="view.paper"><i>06</i>推荐引擎持仓</button>
     <button class="navi" data-v="stock" data-perm="view.stock"><i>07</i>个股分析</button>
     <button class="navi" data-v="history" data-perm="view.history"><i>08</i>历史复盘</button>
     <button class="navi" data-v="dragon" data-perm="view.dragon"><i>10</i>龙头战法</button>
@@ -272,7 +272,7 @@
     <div id="pk-advice"></div>
   </div>
 
-  <!-- 模拟持仓已抽成独立模块 06 虚拟持仓（paper.js），这里不再重复渲染 -->
+  <!-- 推荐引擎持仓已抽成独立模块 06（paper.js），这里不再重复渲染 -->
 
   <!-- 参数 -->
   <div class="card">
@@ -309,7 +309,7 @@
   </div>
 </section>
 
-<!-- ============ 06 虚拟持仓（paper.js 自渲染） ============ -->
+<!-- ============ 06 推荐引擎持仓（paper.js 自渲染） ============ -->
 <section class="view" id="v-paper"></section>
 
 <!-- ============ 08 历史复盘 ============ -->
@@ -442,8 +442,8 @@
 <script src="stock.js?v=30"></script>
 <script src="fundamental.js?v=8"></script>
 <script src="picker.js?v=22"></script>
-<script src="paper.js?v=9"></script>
-<script src="dragon.js?v=11"></script>
+<script src="paper.js?v=10"></script>
+<script src="dragon.js?v=12"></script>
 <script src="ai.js?v=6"></script>
 <script src="app.js?v=28"></script>
 </body>

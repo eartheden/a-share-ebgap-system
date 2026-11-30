@@ -1133,7 +1133,7 @@
   function renderStock() {
     if (window.EB_STOCK && typeof window.EB_STOCK.render === 'function') window.EB_STOCK.render();
   }
-  /* 虚拟持仓：模块自渲染（paper.js）；这里只做入口委托 */
+  /* 推荐引擎持仓：模块自渲染（paper.js）；这里只做入口委托 */
   function renderPaperWrap() {
     if (window.EB_PAPER && typeof window.EB_PAPER.enter === 'function') {
       window.EB_PAPER.enter();
@@ -1141,7 +1141,7 @@
     }
     var v = document.getElementById('v-paper');
     if (v && !v.dataset.built) {
-      v.innerHTML = '<div class="card"><div class="card-h"><h2>虚拟持仓脚本未加载</h2></div>' +
+      v.innerHTML = '<div class="card"><div class="card-h"><h2>推荐引擎持仓脚本未加载</h2></div>' +
         '<p class="foot-note">请确认 paper.js 与 paper.css 与 index.html 在同一目录，然后刷新页面。</p></div>';
       v.dataset.built = '1';
     }
