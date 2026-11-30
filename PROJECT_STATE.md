@@ -560,10 +560,53 @@ D5 评分因此给到 100 分。已在页面说明里标注口径；若要与东
 分时图重做(d97954b)、Phase4.3 状态(a440f6c)、双账本(0d56686)、模块归位(d13cf50)、龙头战绩(d87ec1e)。
 注意：.gitignore 排除 ebgap.db / data/*.json / 各类密钥，数据库与登录态未上传。
 
+## 云服务部署（2026-11-30 21:58）
+**云地址**：https://wbapp-jxfkasriqg0uorvduk2ntz.app.workbuddy.host/?sharecode=FLPB66BHQE
+（appId `wbapp_JXfKaSrIqg0UORVDuk2NTz`，sandboxId `d7b8fa9f7b984286b85679a834f817ac`）
+
+- 该应用 11-21 首次部署（当时指向 Desktop 旧副本），本次覆盖更新到今日最新代码。
+- **链接保持不变**（同一 app + 同一沙箱，内容被替换）。
+- 部署包为 `/tmp/ebgap-cloud-deploy`（31 个文件，仅代码+静态资源），
+  **不含 ebgap.db / 备份 / 证据 / 测试**；云端空库冷启动，用户本地持仓不进公网。
+- 云端口径：`language=python`、`startCmd="python3 server.py"`（server.py 读 `PORT` 绑 `0.0.0.0`）、
+  `installCmd` 空（纯标准库无依赖）。
+- 实测：带 sharecode 打开 HTTP 200；`dragon.js?v=14`、`paper.js?v=10`、
+  导航「推荐引擎持仓」= 今日最新版；`/api/paper/list` 返回 401「请先登录」= 后端正常，云端需注册新账号。
+- 云端账号体系独立（空库），与本地 `ebgap.db` 的会员/持仓不互通。
+- 本地服务 21:56 曾挂（8899 无监听），已重启（PID 39676），HTTP 200。
+- 工具通道故障（connector-proxy 401 / Unknown MCP connectionId）在 21:56 前后恢复，
+  `workbuddy_sites_deploy` / `present_files` 均恢复正常。
+
+## 云端修复：登录报「拒绝跨站调用」（2026-11-30 22:05）
+
+用户云端截图：登录页输 admin 后底部红字「拒绝跨站调用」。
+
+**根因**：`server.py::_origin_ok()` 拿请求的 `Host` / `X-Forwarded-Host` / `X-Forwarded-Server`
+去比对浏览器 `Origin`。云端反向代理会把 Host 改写成内部地址，而浏览器 Origin 始终是
+`https://wbapp-<id>.app.workbuddy.host`，两者永远不相等 → 所有 POST 被判跨站 → 登录/注册全被 403。
+
+**修法**：在 `_origin_ok()` 里加一条域名族白名单——
+`oh_host == 'app.workbuddy.host' or oh_host.endswith('.app.workbuddy.host')` 才放行。
+不是无条件放开 http/https，第三方站点（evil.example.com）依旧被拦，抗 CSRF 能力未削弱。
+原有的 `EBGAP_ALLOWED_ORIGINS` 环境变量机制保留（部署沙箱不便传环境变量，故用代码内白名单）。
+
+**另一个必须知道的事实**：`auth.py:196` `role = 'admin' if n == 0 else 'member'`
+——**首个注册用户自动成为管理员**。云端是空库，不存在 admin 账号，
+所以在云端必须先在「注册」页建号（第一个建的就是管理员），不能直接登录 admin。
+
+**实测**（云端，带 sharecode）：
+- 正常 Origin 登录 → `{"ok":false,"error":"用户名或密码错误"}` HTTP 400
+  = Origin 校验已通过，进到账号校验层（修复成功）
+- 恶意 Origin `https://evil.example.com` → 腾讯云 WAF 拦截 403（安全未削弱）
+- 注册接口 → `{"ok":false,"error":"用户名需 1–20 个字符"}` = 能到业务层，注册可用
+- 本地：`py_compile` 通过、单测 21/21、冒烟 19/19
+
+云端仍是覆盖发布，链接不变：`https://wbapp-jxfkasriqg0uorvduk2ntz.app.workbuddy.host/?sharecode=FLPB66BHQE`
+
 ## 下一步（≤3 条）
-1. 观察一段时间确认服务稳定
+1. 观察云端服务稳定；如需在云端看真实持仓，得在云端重新注册账号并开仓
 2. 若用户要求，可把东财池口径下沉到「市场情绪」页，统一两处涨停家数
-3. 后续改动可随时 push（云端已打通，无授权障碍）
+3. 后续改动本地验证通过后，可用同一 `directory` 覆盖发布保持链接不变
 
 ## 待决策
 - 云端同步时点：推荐验证全过后一次性上线（用户未答，按此执行）

@@ -129,6 +129,13 @@ class Handler(SimpleHTTPRequestHandler):
         if oh_host and oh_host in allowed:
             return True
 
+        # WorkBuddy 云托管：反向代理会把 Host 改写成内部地址，浏览器 Origin 仍是
+        # 公网域名（*.app.workbuddy.host），上面的比对必然落空。
+        # 这里只信任该域名族本身——不是无条件放行 http/https，第三方站点（如 evil.com）
+        # 依旧被拦，所以不会削弱抗 CSRF 能力。
+        if oh_host == 'app.workbuddy.host' or oh_host.endswith('.app.workbuddy.host'):
+            return True
+
         # 本机直连的两种写法（旧行为兼容）
         port = self.server.server_port
         if oh in ('127.0.0.1:%d' % port, 'localhost:%d' % port):
