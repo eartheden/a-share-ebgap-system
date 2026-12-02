@@ -299,6 +299,60 @@
 .pp-stat i { display: block; font-style: normal; font-size: 10.5px; color: var(--ink4); margin-bottom: 4px; }
 .pp-stat b { display: block; font-family: var(--mono); font-size: 14px; }
 
+/* ---------- 买入至今状态轨迹（2026-12-02） ---------- */
+.pp-journey {
+  margin: 14px 0; padding: 13px 14px; border: 1px solid var(--line);
+  border-radius: 11px; background: rgba(16, 24, 39, .6);
+}
+.pp-journey .pp-loading { padding: 22px 0; }
+.pp-journey-h {
+  display: flex; align-items: baseline; justify-content: space-between;
+  gap: 12px; flex-wrap: wrap; padding-bottom: 10px; margin-bottom: 12px;
+  border-bottom: 1px solid var(--line);
+}
+.pp-journey-h b { font-size: 13.5px; font-weight: 650; color: var(--ink); }
+.pp-journey-h span { font-size: 10.5px; color: var(--ink4); }
+.pp-jgrid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 9px 12px; }
+.pp-jitem {
+  display: flex; flex-direction: column; align-items: flex-start;
+  gap: 5px; min-width: 0; padding: 8px 10px; border-radius: 8px;
+  background: rgba(29, 42, 65, .38);
+}
+.pp-jitem i {
+  font-style: normal; font-size: 10.5px; color: var(--ink4);
+  /* 抽屉只有 500px 宽，四列下标签必须允许换行，否则会把值挤成两行 */
+  line-height: 1.35;
+}
+.pp-jitem b {
+  font-family: var(--mono); font-size: 12px; font-weight: 600;
+  color: var(--ink); line-height: 1.4; word-break: break-word;
+}
+.pp-jitem b.down { color: var(--pp-down); }
+.pp-jitem b.up { color: var(--pp-up); }
+.pp-jnote {
+  margin: 12px 0 8px; font-size: 10.5px; line-height: 1.6;
+  color: var(--ink4);
+}
+.pp-jtable { width: 100%; border-collapse: collapse; font-size: 11.5px; }
+.pp-jtable th {
+  padding: 7px 8px; text-align: left; font-weight: 600;
+  color: var(--ink4); font-size: 10.5px; border-bottom: 1px solid var(--line);
+}
+.pp-jtable td {
+  padding: 7px 8px; border-bottom: 1px solid rgba(255,255,255,.04);
+  font-variant-numeric: tabular-nums;
+}
+.pp-jtable tr:last-child td { border-bottom: 0; }
+.pp-jtable .num { text-align: right; font-family: var(--mono); }
+.pp-jtable .up { color: var(--pp-up); }
+.pp-jtable .down { color: var(--pp-down); }
+.pp-jtable i {
+  font-style: normal; font-size: 10px; padding: 2px 6px; border-radius: 5px;
+}
+.pp-jtable .ev-up { color: var(--pp-up); background: rgba(255,77,109,.12); }
+.pp-jtable .ev-down { color: var(--pp-down); background: rgba(0,229,160,.12); }
+.pp-journey-empty { padding: 18px 0; text-align: center; color: var(--ink4); font-size: 12px; line-height: 1.7; }
+
 .pp-plan {
   margin-top: 14px; padding: 12px 13px; border: 1px solid var(--line);
   border-radius: 10px; background: rgba(16, 24, 39, .6);
@@ -350,6 +404,9 @@
   .pp-kpis, .pp-book-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .pp-zt-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .pp-statgrid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .pp-jgrid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .pp-journey-h { flex-direction: column; gap: 4px; }
+  .pp-jtable th, .pp-jtable td { padding: 6px 5px; font-size: 10.5px; }
   .pp-plan-grid { grid-template-columns: 1fr; }
   .pp-tablewrap { overflow-x: auto; }
   .pp-table { min-width: 720px; }

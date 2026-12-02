@@ -297,7 +297,13 @@ def paper_close(d, user_id):
 
 
 def paper_tick(d, user_id):
-    """批量报送最新价：更新现价，触止损/止盈自动平仓。返回有变化的记录。"""
+    """批量报送最新价：只更新现价，绝不自动平仓。
+
+    2026-12-02 按用户要求改为「手动决策」模式：止损/止盈价只作为计划标注在
+    界面上提示，系统不再替用户触发平仓。真正的买卖时点由用户自己点「平仓」。
+    历史库里 close_reason 写着「触发止损/达到目标」的是旧规则留下的记录，
+    按原样保留，不改写——那是当时的真实历史。
+    """
     quotes = d.get('quotes') or {}
     if not isinstance(quotes, dict):
         raise ValueError('quotes 必须是 {code: price} 字典')
@@ -308,29 +314,14 @@ def paper_tick(d, user_id):
             price = quotes.get(row['code'])
             if not _is_pos_num(price):
                 continue
-            # 报价单位异常防护：上游偶发把「元」报成「分」（×100）或反之，
-            # 若照单执行会把持仓全部误触止盈/止损（4.00 元 → 400 → +9900%）。
+            # 报价单位异常防护：上游偶发把「元」报成「分」（×100）或反之。
             # 单日不可能偏离买入价 5 倍或跌到 1/5，超出即视为脏数据，跳过该笔。
             bp = row['buy_price'] or 0
             if bp > 0 and (price > bp * 5 or price < bp * 0.2):
                 continue
-            reason = None
-            if row['stop'] and price <= row['stop']:
-                reason = '触发止损'
-            elif row['t1'] and price >= row['t1']:
-                reason = '达到目标 T1'
-            if reason:
-                result, pnl = _finish(row, price, reason)
-                c.execute('''
-                    UPDATE paper_trades SET status='closed', close_price=?, close_date=?,
-                        close_at=?, close_reason=?, result_pct=?, pnl=?, cur_price=?,
-                        updated_at=datetime('now','localtime')
-                    WHERE user_id=? AND id = ?
-                ''', (price, d.get('date'), d.get('at'), reason, result, pnl, price, user_id, row['id']))
-            else:
-                c.execute(
-                    'UPDATE paper_trades SET cur_price=?, updated_at=datetime(\'now\',\'localtime\') WHERE user_id=? AND id=?',
-                    (price, user_id, row['id']))
+            c.execute(
+                'UPDATE paper_trades SET cur_price=?, updated_at=datetime(\'now\',\'localtime\') WHERE user_id=? AND id=?',
+                (price, user_id, row['id']))
             changed.append(row['id'])
         c.commit()
     return {'ok': True, 'changed': changed, 'trades': paper_list(user_id)}
@@ -347,8 +338,8 @@ def paper_update(d, user_id):
     """调整一笔持仓的计划：止损 / 目标 / 备注。
 
     只允许改「计划类」字段，不允许改买入价与股数——否则回测就失真了。
-    止损高于目标、或止损不低于现价等明显不合理的设置直接拒绝，
-    免得用户存进一个「下次 tick 立刻触发」的坑。
+    止损高于目标仍直接拒绝：它虽然不再触发自动平仓，但作为计划参考价
+    也必须自洽，否则界面上「距止损/距目标」的两列会互相矛盾。
     """
     tid = d.get('id')
     if not tid:

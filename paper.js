@@ -3,9 +3,10 @@
    ------------------------------------------------------------
    从 picker.js 里抽出来的独立模块，负责：
      · 持仓数据的读写（账号数据库 /api/paper/*，按 user_id 隔离；本地快照仅作显示缓存）
-     · 报价同步（东财 ulist → /api/paper/tick，服务端执行止损/止盈纪律）
-     · 账户概览、纪律预警、持仓表、已平仓统计、行业分布、已实现曲线
-     · 点开单只持仓 → K 线抽屉，图上标注买入点、止损线、目标线、建议买区
+     · 报价同步（东财 ulist → /api/paper/tick，仅更新现价，绝不自动平仓）
+     · 账户概览、参考位提示、持仓表、已平仓统计、行业分布、已实现曲线
+     · 点开单只持仓 → K 线抽屉 + 买入至今状态轨迹（真实日 K 逐日算，哪天碰过参考位）
+       图上标注买入点、止损线、目标线、建议买区——全部是参考，买卖由用户自己决定
      · 一键跳到「个股分析」做深度分析
    对外接口：window.EB_PAPER
    ============================================================ */
@@ -35,6 +36,7 @@
     sort: { k: 'ret', dir: -1 },
     drawerId: null,
     kline: null,
+    journeyToken: 0,      // 防止切换持仓时旧的日 K 异步结果覆盖新抽屉
     busy: false,
     mounted: false
   };
@@ -356,7 +358,7 @@
     return tickTimer;
   }
 
-  /* 拉一次最新报价并让服务端执行止损/止盈纪律 */
+  /* 拉一次最新报价并推送服务端（只更新现价，不触发任何平仓） */
   function syncQuotes() {
     var open = S.trades.filter(function (t) { return t.status === 'open'; });
     if (!open.length) { S.quoteAt = Date.now(); render(); return Promise.resolve(); }
@@ -428,22 +430,21 @@
     };
   }
 
-  /* 纪律预警：接近止损 / 已过目标 / 持有超期 / 掉出今日名单 */
+  /* 参考位提示：接近止损 / 已过目标 / 持有超期。
+     2026-12-02 起这些只是提示，系统不会自动买卖——要不要动手由用户决定。 */
   function alertsOf(st) {
     var out = [];
     st.open.forEach(function (t) {
       var cur = t._cur, stop = num(t.stop), t1 = num(t.t1), t2 = num(t.t2);
       if (stop > 0) {
         var dStop = (cur - stop) / cur * 100;
-        if (cur <= stop) out.push({ kind: 'stop', t: t, text: '现价 ' + fx(cur) + ' 已跌破止损 ' + fx(stop) + '，按纪律应离场（下次同步自动平仓）' });
-        else if (dStop <= 2.2) out.push({ kind: 'stop', t: t, text: '现价 ' + fx(cur) + ' 距止损 ' + fx(stop) + ' 仅 ' + fx(dStop, 1) + '%，盯紧盘面' });
+        if (cur <= stop) out.push({ kind: 'stop', t: t, text: '现价 ' + fx(cur) + ' 已跌破参考止损 ' + fx(stop) + '，是否离场由你决定（系统不会自动卖）' });
+        else if (dStop <= 2.2) out.push({ kind: 'stop', t: t, text: '现价 ' + fx(cur) + ' 距参考止损 ' + fx(stop) + ' 仅 ' + fx(dStop, 1) + '%，留意' });
       }
-      if (t2 > 0 && cur >= t2) out.push({ kind: 'goal', t: t, text: '已越过第二目标 ' + fx(t2) + '（' + pct(t._ret) + '），考虑分批止盈' });
-      else if (t1 > 0 && cur >= t1) out.push({ kind: 'goal', t: t, text: '已达第一目标 ' + fx(t1) + '（' + pct(t._ret) + '），至少减半仓' });
+      if (t2 > 0 && cur >= t2) out.push({ kind: 'goal', t: t, text: '已越过参考目标 T2 ' + fx(t2) + '（' + pct(t._ret) + '），是否分批了结由你决定' });
+      else if (t1 > 0 && cur >= t1) out.push({ kind: 'goal', t: t, text: '已达参考目标 T1 ' + fx(t1) + '（' + pct(t._ret) + '），是否减仓由你决定' });
       var hi = holdUpper(t.hold);
-      if (hi && t._days > hi) out.push({ kind: 'time', t: t, text: '已持有 ' + t._days + ' 个交易日，超出建议的 ' + esc(t.hold) + '，逻辑没兑现就换股' });
-      /* 「出榜」提醒已移除：选股名单只有十几只三档候选，持仓票大多本就不在其中，
-         几乎每笔都会误报「掉出名单」，反而淹没真正的止损/超期提醒。 */
+      if (hi && t._days > hi) out.push({ kind: 'time', t: t, text: '已持有 ' + t._days + ' 个交易日，超出建议的 ' + esc(t.hold) + '，逻辑没兑现可考虑换股' });
     });
     return out;
   }
@@ -458,7 +459,7 @@
     if (!box || S.mounted) return;
     box.innerHTML =
       '<div class="vhead"><h1>推荐引擎持仓 · 模拟交易台</h1>' +
-      '<p class="sub">这里只记选股引擎按建议买区与止损/双目标开的仓位，按最新行情执行纪律；点开任意一笔看 K 线与买入点，需要深挖时一键跳到个股分析。' +
+      '<p class="sub">这里只记选股引擎按建议买区开的仓位。止损与双目标只是<b>参考价</b>，系统不会自动平仓——买卖时点由你判断；点开任意一笔看买入至今的状态轨迹与 K 线，需要深挖时一键跳到个股分析。' +
       '龙头战法的打板持仓（连板 / 封单 / 涨停原因）在「龙头战法」模块里单独管理。所有记录写进你账号的数据库，跟着账号走——换台电脑登录一样能看到，别的会员看不到。</p></div>' +
       '<div class="pp-topbar">' +
       '<button class="pp-btn pp-btn-main" id="pp-sync">同步最新报价</button>' +
@@ -672,7 +673,7 @@
       '<th>标的</th>' +
       (dragon ? '<th class="num">连板</th><th class="num">封单</th><th class="num">炸板</th><th>涨停原因</th>' : '') +
       '<th class="num">买入</th><th class="num">现价</th><th class="num">盈亏</th>' +
-      '<th class="num">持有</th><th class="num">距止损</th><th class="num">距目标</th><th>状态</th><th class="num">操作</th>' +
+      '<th class="num">持有</th><th class="num">距参考止损</th><th class="num">距参考目标</th><th>状态</th><th class="num">操作</th>' +
       '</tr></thead><tbody>';
 
     var body = rows.map(function (t) {
@@ -689,7 +690,7 @@
       else if (open && holdUpper(t.hold) && days > holdUpper(t.hold)) rowCls = ' warn-row';
 
       var flags = [];
-      if (open && stop > 0 && cur <= stop) flags.push('<span class="pp-flag pp-flag-stop">破止损</span>');
+      if (open && stop > 0 && cur <= stop) flags.push('<span class="pp-flag pp-flag-stop">破参考止损</span>');
       else if (open && dStop != null && dStop <= 2.2) flags.push('<span class="pp-flag pp-flag-stop">临界</span>');
       if (open && t1 > 0 && cur >= t1) flags.push('<span class="pp-flag pp-flag-goal">达目标</span>');
       if (open && holdUpper(t.hold) && days > holdUpper(t.hold)) flags.push('<span class="pp-flag pp-flag-time">超期</span>');
@@ -1084,14 +1085,15 @@
       '<span class="pp-quote-lab">' + (open ? '现价' : '卖出价 ' + esc(t.closeDate || '')) + '</span>' +
       '<span class="pp-quote-lab">本笔 ' + pct(ret) + ' / ' + money(pnl) + '</span></div>' +
       '<div class="pp-chart-lg" id="pp-kline"></div>' +
+      '<div id="pp-journey" class="pp-journey"></div>' +
       '<div class="pp-statgrid">' +
       stat('买入价', fx(t.buyPrice)) +
       stat('成本金额', money(t.buyPrice * (t.shares || 0))) +
       stat('持股数', (t.shares || 0) + ' 股') +
       stat('持有交易日', (open ? tradingDays(t.buyDate) : t._days || 0) + ' 日') +
-      stat('止损', fx(t.stop)) +
-      stat('目标 T1', fx(t.t1)) +
-      stat('目标 T2', fx(t.t2)) +
+      stat('参考止损', fx(t.stop)) +
+      stat('参考 T1', fx(t.t1)) +
+      stat('参考 T2', fx(t.t2)) +
       stat('建议持有', esc(t.hold || '—')) +
       '</div>' +
       (bookOf(t) === 'dragon' && t.meta
@@ -1148,6 +1150,7 @@
     });
 
     drawKline(t);
+    renderJourney(t);
 
     function stat(label, val) {
       return '<div class="pp-stat"><i>' + label + '</i><b>' + val + '</b></div>';
@@ -1156,6 +1159,164 @@
       return '<div class="pp-field"><label>' + label + '</label>' +
         '<input id="' + id + '" type="number" step="0.01" value="' + (num(val) > 0 ? val : '') + '"></div>';
     }
+  }
+
+  /* ---------------- 买入至今的状态轨迹 ----------------
+     2026-12-02 新增：止损/目标改为参考价、不再自动平仓后，用户需要看清
+     「买入之后到底发生过什么」——哪天碰过止损、哪天到过目标、区间最高最低。
+     全部用真实前复权日 K 逐日算，不用内存里的现价倒推，也不编造数据。
+     日 K 走本机 /api/stock/em 代理（带登录 cookie），与 kline.js 同源。 */
+  var JOURNEY_TTL = 10 * 60 * 1000;
+  var journeyCache = {};   // code → { at, bars }
+
+  function fetchDailyBars(code, days) {
+    var hit = journeyCache[code];
+    if (hit && Date.now() - hit.at < JOURNEY_TTL) return Promise.resolve(hit.bars);
+    var sid = secidOf(code);
+    if (!sid) return Promise.resolve([]);
+    var u = 'https://push2his.eastmoney.com/api/qt/stock/kline/get?secid=' + sid +
+      '&klt=101&fqt=1&beg=19900101&end=20500101&lmt=' + (days || 300) +
+      '&fields1=f1,f2,f3,f4,f5,f6&fields2=f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61';
+    return fetch('/api/stock/em?u=' + encodeURIComponent(u), { cache: 'no-store' })
+      .then(function (r) {
+        if (!r.ok) throw new Error('行情 HTTP ' + r.status);
+        return r.json();
+      })
+      .then(function (j) {
+        var lines = (j && j.data && j.data.klines) || [];
+        var bars = lines.map(function (line) {
+          var a = String(line).split(',');
+          /* 东财有时只给 OHLCV、涨跌幅字段留空（末尾一串 ,,,,,）。
+             直接 +a[8] 会得到 0 并显示成 0.00%，那是假数据——留 null，
+             渲染时再用「相对前一日收盘」自己算，算不出就显示 —。 */
+          var p = parseFloat(a[8]);
+          return {
+            d: a[0], o: +a[1], c: +a[2], h: +a[3], l: +a[4],
+            pct: isFinite(p) ? p : null
+          };
+        }).filter(function (b) {
+          return b.d && isFinite(b.c) && isFinite(b.h) && isFinite(b.l);
+        });
+        /* 涨跌幅缺失时用相邻收盘价补算：首日没有前收就保持 null */
+        for (var i = 0; i < bars.length; i++) {
+          if (bars[i].pct == null && i > 0 && bars[i - 1].c > 0) {
+            bars[i].pct = (bars[i].c / bars[i - 1].c - 1) * 100;
+          }
+        }
+        journeyCache[code] = { at: Date.now(), bars: bars };
+        return bars;
+      });
+  }
+
+  /* 用日 K 计算一笔持仓从买入日到今天（或平仓日）的完整轨迹 */
+  function journeyOf(t, bars) {
+    var bp = num(t.buyPrice);
+    var stop = num(t.stop), t1 = num(t.t1), t2 = num(t.t2);
+    var buy = String(t.buyDate || '').replace(/\D/g, '');
+    var end = t.status === 'open' ? ymd(new Date()).replace(/\D/g, '')
+      : String(t.closeDate || '').replace(/\D/g, '');
+    var rows = (bars || []).filter(function (b) {
+      var d = b.d.replace(/\D/g, '');
+      return d >= buy && (!end || d <= end);
+    });
+    var hi = null, lo = null, touchStop = null, touchT1 = null, touchT2 = null;
+    rows.forEach(function (b) {
+      if (!hi || b.h > hi.v) hi = { v: b.h, d: b.d };
+      if (!lo || b.l < lo.v) lo = { v: b.l, d: b.d };
+      if (!touchStop && stop > 0 && b.l <= stop) touchStop = b.d;
+      if (!touchT1 && t1 > 0 && b.h >= t1) touchT1 = b.d;
+      if (!touchT2 && t2 > 0 && b.h >= t2) touchT2 = b.d;
+    });
+    var last = rows.length ? rows[rows.length - 1] : null;
+    /* 口径分两种，别混：
+       · 持仓中：用日 K 最后一根收盘。S.quotes 实时价可能是上次同步的旧值，
+         混进来会出现「逐日 -0.22% 但至今 0.00%」这种自相矛盾。
+       · 已平仓：必须用实际卖出价 closePrice，不能用平仓日收盘。
+         盘中卖出的价常与当日收盘不同，用收盘会让轨迹面板与抽屉顶部的
+         「本笔收益」对不上（实测 93 号：卖出 11.68=+11.88%，收盘 11.50=+10.15%）。 */
+    var closePx = t.status !== 'open'
+      ? num(t.closePrice)
+      : (last ? last.c : priceOf(t));
+    return {
+      rows: rows, hi: hi, lo: lo,
+      touchStop: touchStop, touchT1: touchT1, touchT2: touchT2,
+      last: last, closePx: closePx,
+      ret: bp > 0 ? (closePx / bp - 1) * 100 : 0,
+      days: rows.length
+    };
+  }
+
+  function renderJourney(t) {
+    var host = el('pp-journey');
+    if (!host) return;
+    var token = ++S.journeyToken;
+    host.innerHTML = '<div class="pp-loading">正在用真实日 K 计算买入至今的状态…</div>';
+    fetchDailyBars(t.code, 300).then(function (bars) {
+      if (token !== S.journeyToken || !el('pp-journey')) return;   // 已切到别的持仓
+      var j = journeyOf(t, bars);
+      var bp = num(t.buyPrice);
+      var open = t.status === 'open';
+      if (!j.rows.length) {
+        host.innerHTML = '<div class="pp-journey-empty">日 K 数据暂不可用（买入日之后还没有交易日行情，或行情接口未连通）。持仓本身不受影响。</div>';
+        return;
+      }
+      var hiRet = bp > 0 && j.hi ? (j.hi.v / bp - 1) * 100 : null;
+      var loRet = bp > 0 && j.lo ? (j.lo.v / bp - 1) * 100 : null;
+      var facts =
+        jItem('买入', fx(bp) + ' · ' + esc(t.buyDate || '—'), '') +
+        jItem(open ? '至今' : '卖出',
+          pct(j.ret) + ' · ' + money((j.closePx - bp) * (t.shares || 0)) +
+          (open ? '' : ' · ' + esc(t.closeDate || '')), signedCls(j.ret)) +
+        jItem('区间最高', j.hi ? fx(j.hi.v) + '（' + esc(j.hi.d) + '）' : '—',
+          hiRet == null ? '' : '最多 ' + pct(hiRet)) +
+        jItem('区间最低', j.lo ? fx(j.lo.v) + '（' + esc(j.lo.d) + '）' : '—',
+          loRet == null ? '' : '最多 ' + pct(loRet)) +
+        jItem('参考止损 ' + (num(t.stop) > 0 ? fx(t.stop) : '—'),
+          j.touchStop ? esc(j.touchStop) + ' 盘中触及' : '买入后未触及',
+          j.touchStop ? 'down' : '') +
+        jItem('参考 T1 ' + (num(t.t1) > 0 ? fx(t.t1) : '—'),
+          j.touchT1 ? esc(j.touchT1) + ' 盘中达到' : '买入后未达到',
+          j.touchT1 ? 'up' : '') +
+        jItem('参考 T2 ' + (num(t.t2) > 0 ? fx(t.t2) : '—'),
+          j.touchT2 ? esc(j.touchT2) + ' 盘中达到' : '买入后未达到',
+          j.touchT2 ? 'up' : '') +
+        jItem('交易日', j.days + ' 日', esc(t.hold || ''));
+      /* 逐日表只列最近 12 个交易日；汇总数字用全区间算，不受截断影响 */
+      var tail = j.rows.slice(-12);
+      var table = '<table class="pp-jtable"><thead><tr><th>日期</th><th class="num">收盘</th>' +
+        '<th class="num">当日</th><th class="num">较买入</th><th>事件</th></tr></thead><tbody>' +
+        tail.map(function (b) {
+          var ev = [];
+          if (stopHit(b, t.stop)) ev.push('<i class="ev-down">破止损</i>');
+          if (levelHit(b, t.t1)) ev.push('<i class="ev-up">达T1</i>');
+          if (levelHit(b, t.t2)) ev.push('<i class="ev-up">达T2</i>');
+          var r = bp > 0 ? (b.c / bp - 1) * 100 : 0;
+          var dayPct = b.pct == null ? null : b.pct;
+          return '<tr><td>' + esc(b.d) + '</td><td class="num">' + fx(b.c) + '</td>' +
+            '<td class="num ' + (dayPct == null ? '' : signedCls(dayPct)) + '">' +
+            (dayPct == null ? '—' : pct(dayPct)) + '</td>' +
+            '<td class="num ' + signedCls(r) + '">' + pct(r) + '</td>' +
+            '<td>' + (ev.join(' ') || '—') + '</td></tr>';
+        }).join('') + '</tbody></table>';
+      host.innerHTML =
+        '<div class="pp-journey-h"><b>买入至今 · 状态轨迹</b>' +
+        '<span>真实前复权日 K 逐日重算 · 参考价不会触发自动交易</span></div>' +
+        '<div class="pp-jgrid">' + facts + '</div>' +
+        '<div class="pp-jnote">下列为最近 ' + tail.length + ' 个交易日（全区间 ' + j.days + ' 日，汇总按全区间计算）。' +
+        '「触及」按当日最高/最低价判定，不等于收盘价站上或跌破。' +
+        (open ? '' : '已平仓：上方「卖出」用实际成交价，下表是各交易日收盘价，两者口径不同。') +
+        '</div>' + table;
+    }).catch(function (e) {
+      if (token !== S.journeyToken) return;
+      host.innerHTML = '<div class="pp-journey-empty">状态轨迹计算失败：' + esc(e && e.message || e) +
+        '。持仓数据未受影响，可关闭后重新打开。</div>';
+    });
+
+    function jItem(label, val, cls) {
+      return '<div class="pp-jitem"><i>' + esc(label) + '</i><b class="' + (cls || '') + '">' + val + '</b></div>';
+    }
+    function stopHit(b, stop) { return num(stop) > 0 && b.l <= num(stop); }
+    function levelHit(b, level) { return num(level) > 0 && b.h >= num(level); }
   }
 
   /* K 线：统一走共享模块，保留买入点、止损/目标线标注 */

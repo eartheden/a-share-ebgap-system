@@ -326,7 +326,14 @@
 .dg-table tbody tr:hover { background: rgba(255,255,255,.025); }
 .dg-table tr:last-child td { border-bottom: 0; }
 .dg-table td b { color: var(--ink); font-weight: 500; }
-.dg-name { appearance: none; border: 0; background: transparent; padding: 0; cursor: pointer; text-align: left; font: inherit; }
+.dg-name {
+  appearance: none; border: 0; background: transparent; padding: 0;
+  cursor: pointer; text-align: left; font: inherit;
+  /* button 不继承父级 color（UA 默认色在深色主题下接近黑），
+     定版回验表的股票名曾因此看不见——显式给色，代码行仍用 --ink3 压低一档。 */
+  color: var(--ink);
+}
+.dg-name b { color: var(--ink); font-weight: 650; }
 .dg-name:hover b { color: var(--acc); }
 .dg-code { font-family: var(--mono, monospace); font-size: 10.5px; color: var(--ink3); }
 .dg-score { display: inline-block; min-width: 30px; text-align: center; padding: 3px 6px; border-radius: 5px; font-weight: 600; font-size: 11.5px; }
