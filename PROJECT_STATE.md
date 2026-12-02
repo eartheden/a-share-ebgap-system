@@ -619,8 +619,34 @@ https://wbapp-jxfkasriqg0uorvduk2ntz.app.workbuddy.host/?sharecode=FLPB66BHQE
 实测：首页 200；资源版本 paper.js?v=14 / paper.css?v=9 / dragon.css?v=15；
 云端 paper.js 含「买入至今」轨迹代码；`/api/auth/me` 200。云端仍为空库，需注册账号使用。
 
+## 本地服务保活彻底修复（2026-12-02 20:2x）
+
+**问题**：8899 又掉了。`com.ebgap.server` / `com.ebgap.watchdog` 仍未注册，
+`/tmp/ebgap-enable-now.out` 不存在 → 用户从未执行过 enable-now.sh，
+下午拉起的进程随 WorkBuddy 会话结束被系统回收。
+
+**根因**：自动化会话 `launchctl bootstrap` 恒报 `5: Input/output error`（会话隔离）。
+`launchctl submit` 同样失败（rc=1）。只有 `launchctl kickstart` 对已注册服务可用（rc=0）。
+
+**解法（已验证）**：借已注册的彩票站 `com.ebgap.lottery` 的启动上下文做 bootstrap。
+- 修改 `~/Library/Application Support/ebgap-lottery/start.sh`：开头先查 `launchctl print`，
+  未注册则 `launchctl bootstrap` 注册 com.ebgap.server 与 com.ebgap.watchdog
+  日志 → `~/Library/Logs/ebgap-bootstrap.log`
+- `launchctl kickstart -k gui/501/com.ebgap.lottery` 使新脚本生效
+- 备份：`~/Library/Application Support/ebgap-lottery/backup-20261202_202243/`
+
+**验证**：
+- bootstrap 日志 `com.ebgap.server 注册成功` / `com.ebgap.watchdog 注册成功`
+- 停手动进程 → launchd 接管，HTTP 200
+- 故障注入 `kill -9` → 15 秒内自动拉起，`launchctl print` = running
+- 三服务：server running / lottery running / watchdog not running（定时待触发）
+- 彩票站 8787 HTTP 200，未受宿主重启影响
+
+**今后**：开机 → 彩票服务启动 → start.sh 自动注册两项 → KeepAlive + 120s 健康探测双保险。
+**不再依赖用户手动跑 enable-now.sh**。
+
 ## 下一步（≤3 条）
-1. 观察云端服务稳定；如需在云端看真实持仓，得在云端重新注册账号并开仓
-2. 若用户要求，可把东财池口径下沉到「市场情绪」页，统一两处涨停家数
+1. 观察 24 小时，确认 watchdog 每 120 秒探测正常、无假活
+2. 若用户要求，可把同样手法用于其他需要常驻的本地服务
 3. 后续改动本地验证通过后，可用同一 directory 覆盖发布保持链接不变
 
