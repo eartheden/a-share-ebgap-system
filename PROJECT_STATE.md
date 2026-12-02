@@ -603,11 +603,24 @@ D5 评分因此给到 100 分。已在页面说明里标注口径；若要与东
 
 云端仍是覆盖发布，链接不变：`https://wbapp-jxfkasriqg0uorvduk2ntz.app.workbuddy.host/?sharecode=FLPB66BHQE`
 
+## 云端同步 + GitHub 推送（2026-12-02 17:1x）
+
+用户要求「推送到云服务和 github」，两项均已完成。
+
+**GitHub**：提交 c8d8fca（feat(paper): 取消自动止盈止损，改为参考价+手动决策；新增买入至今状态轨迹）
+已 push，`4dd441f..c8d8fca main -> main`，本地与 origin/main 同步。
+本次含 5 文件：store.py / paper.js / paper.css / index.html / dragon.css
+（覆盖三项改动：取消自动平仓、状态轨迹、龙头表名字可见性）。
+
+**云端**：部署包 `/tmp/ebgap-cloud-deploy` 同步 5 个改动文件后覆盖发布，链接不变：
+https://wbapp-jxfkasriqg0uorvduk2ntz.app.workbuddy.host/?sharecode=FLPB66BHQE
+（同 appId wbapp_JXfKaSrIqg0UORVDuk2NTz / 同 sandboxId d7b8fa9f7b984286b85679a834f817ac，verified=true）
+
+实测：首页 200；资源版本 paper.js?v=14 / paper.css?v=9 / dragon.css?v=15；
+云端 paper.js 含「买入至今」轨迹代码；`/api/auth/me` 200。云端仍为空库，需注册账号使用。
+
 ## 下一步（≤3 条）
 1. 观察云端服务稳定；如需在云端看真实持仓，得在云端重新注册账号并开仓
 2. 若用户要求，可把东财池口径下沉到「市场情绪」页，统一两处涨停家数
-3. 后续改动本地验证通过后，可用同一 `directory` 覆盖发布保持链接不变
+3. 后续改动本地验证通过后，可用同一 directory 覆盖发布保持链接不变
 
-## 待决策
-- 云端同步时点：推荐验证全过后一次性上线（用户未答，按此执行）
-- 市场情绪页是否改用东财涨停池口径（会让涨停家数 67 → 51，需用户确认）
