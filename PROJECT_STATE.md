@@ -19,6 +19,13 @@
   本地与 origin/main 同步。无重复代码提交、未强推。
 - 云端仍为空库，账号体系与本地 ebgap.db 不互通；首个注册用户自动成为管理员。
 
+## 本地服务重启（2026-12-14 16:2x）
+用户追问本地是否重启——首次答复「云端部署未含本地重启」。补执行：
+- `launchctl kickstart -k gui/$(id -u)/com.ebgap.server`，PID 1580 → 52545（新进程）。
+- 验证：首页 200；`/api/auth/me` 200 `{"ok":true,...}`；
+  `/api/advice/evaluation?hz=S` 401（需登录保护，属正常）。确认 Python 后端已加载新代码。
+- 教训：Python 后端改动必须 kickstart 重启才生效；静态资源版本号新 ≠ 后端新。
+
 ## ⚠️ 核心发现：报告审错了副本
 报告分析的是 `/Users/liamwang/Desktop/A股股债利差系统`（server.py 1955 行旧版），
 真正在跑的是 `/Users/liamwang/WorkBuddy/A股股债利差系统`（2420 行，含全部后续修复）。
