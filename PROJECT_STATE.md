@@ -1,8 +1,23 @@
 # PROJECT_STATE · A股股债利差系统
 
-> 更新：2026-11-30 16:50
-> 当前档位：小组档（龙头战绩视觉升级）
-> 当前阶段：Phase 4.6 完成，龙头持仓置顶 + 战绩 KPI + 虚幻环形图
+> 更新：2026-12-14 16:2x
+> 当前档位：单兵档（选股模型 4.0 部署上线）
+> 当前阶段：选股模型 4.0 已本地验证 + 云端覆盖发布 + GitHub 同步，链接不变
+
+## 选股模型 4.0 部署上线（2026-12-14 16:2x）
+用户要求：利差网站改动后重新部署上线、推送云端。
+- 改动本体：选股模型 4.0（财报字段按披露期匹配、打分去重、行情校验、首次名单存档、
+  龙头完整涨停池回验、收益评估、AI 与页面对齐），审查报告在 `REVIEW.md`。
+- 本地验证：Python 编译 8 文件 OK；37 Python + 8 Node 单测、21 联网接口冒烟全 PASS。
+- 云端：重建部署包 `/tmp/ebgap-cloud-deploy`（35 文件，2.1M，无 db/备份/证据），
+  覆盖发布成功（verified=true），链接不变：
+  https://wbapp-jxfkasriqg0uorvduk2ntz.app.workbuddy.host/?sharecode=FLPB66BHQE
+  实测首页 200、`picker.js?v=24`、`picker_model.js?v=1`（version 4.0）上线、
+  `/api/auth/me?sharecode=...` 200。注：静态资源必须带 sharecode 访问，否则 403。
+- GitHub：发现远端已有同一批代码的提交 7ad9002（另一入口推送），逐文件 hash 一致；
+  本地提交 rebase 到其后，仅补 `REVIEW.md` + tests/README 文案，提交 9ee77a6 已 push，
+  本地与 origin/main 同步。无重复代码提交、未强推。
+- 云端仍为空库，账号体系与本地 ebgap.db 不互通；首个注册用户自动成为管理员。
 
 ## ⚠️ 核心发现：报告审错了副本
 报告分析的是 `/Users/liamwang/Desktop/A股股债利差系统`（server.py 1955 行旧版），
