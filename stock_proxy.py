@@ -166,7 +166,7 @@ def _tencent_quote_em(secid):
         'f43': price, 'f60': x100(p[4]),
         'f46': x100(p[5]), 'f44': x100(p[33] if len(p) > 33 else ''),
         'f45': x100(p[34] if len(p) > 34 else ''),
-        'f47': x100(p[36] if len(p) > 36 else ''),        # 手
+        'f47': _f(p[36], None),                         # 手，无价格缩放
         'f48': x100(p[37] if len(p) > 37 else '', 100),   # 万 → 元
         'f50': x100(p[49] if len(p) > 49 else ''),        # 量比
         'f86': ts,
@@ -313,7 +313,7 @@ def _tencent_kline(secid, lmt=240, fqt=1, klt=101):
     if not klines:
         raise ValueError('腾讯 K 线返回为空（klt=%s）' % klt)
     return {'rc': 0, 'data': {'code': m.group(2), 'klines': klines,
-                              'src': 'tencent', 'klt': klt}}
+                              'src': 'tencent', 'klt': klt, 'adjusted': data_key != key and bool(node.get(data_key))}}
 
 
 def _tencent_trends(secid):

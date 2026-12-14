@@ -166,7 +166,7 @@
     }
     Promise.all([
       api('/api/dragon/overview'),
-      api('/api/dragon/watch'),
+      api('/api/dragon/verify', {}).catch(() => null).then(() => api('/api/dragon/watch')),
       api('/api/dragon/emotion?days=15'),
       api('/api/dragon/list')
     ]).then(function (r) {
@@ -192,15 +192,14 @@
       S.picks = res.picks || [];
       return Promise.all([
         api('/api/dragon/overview'),
-        api('/api/dragon/watch'),
-        api('/api/dragon/emotion?days=15'),
-        api('/api/dragon/seal', { top: 5 })
+        // 仅在收盘后自动定版。等待定版请求结束后再读清单，避免并发取回旧值。
+        api('/api/dragon/seal', {top:5}).then(() => api('/api/dragon/watch')),
+        api('/api/dragon/emotion?days=15')
       ]);
     }).then(function (r) {
       S.overview = r[0] && r[0].ok ? r[0] : S.overview;
       S.watch = r[1] && r[1].ok ? r[1] : S.watch;
       S.series = (r[2] && r[2].series) || S.series;
-      S.sealed = r[3] && r[3].ok ? r[3] : null;
       S.loaded = true; S.error = null; paint();
     }).catch(function (e) {
       S.error = e && e.message || '生成失败'; paint();
@@ -222,7 +221,7 @@
     }).catch(function (e) {
       S.error = e && e.message || '定版失败'; paint();
     }).then(function () {
-      btn.disabled = false; btn.textContent = '定版明日清单';
+      btn.disabled = false; paintWatch();
     });
   }
 
@@ -327,21 +326,22 @@
     var box = $('dg-watch'); if (!box) return;
     var w = S.watch || {}, rows = w.picks || [], st = w.stats || {};
     var btn = $('dg-seal');
-    if (btn) btn.textContent = rows.length && rows[0].sealed ? '已定版 · 不再修改' : '定版明日清单';
+    const today = new Date(Date.now()+8*3600000).toISOString().slice(0,10);
+    if (btn) btn.textContent = rows.some(r => r.sealed && r.date === today) ? '今日已定版' : '收盘后定版';
     if (!rows.length) {
-      box.innerHTML = '<p class="dg-empty">还没有定版清单。生成今日清单后点「定版明日清单」，次日自动回验</p>';
+      box.innerHTML = '<p class="dg-empty">还没有定版清单。生成今日清单后点「定版明日清单」，次日收盘后进入本页回验</p>';
       return;
     }
     var statHtml = st.count
       ? '<div class="dg-wstat"><span>个股命中 <b>' + fx(st.stock_rate, 0) + '%</b></span>' +
-        '<span>方向命中 <b>' + fx(st.dir_rate, 0) + '%</b></span>' +
+        '<span>方向命中 <b>' + (st.dir_rate == null ? '—' : fx(st.dir_rate, 0) + '%') + '</b></span>' +
         '<span>次日均涨 <b class="' + (st.avg_next >= 0 ? 'up' : 'dn') + '">' + pct(st.avg_next) + '</b></span>' +
-        '<span>追买高点 <b>' + pct(st.avg_high) + '</b></span>' +
+        '<span>次日最高涨幅 <b>' + pct(st.avg_high) + '</b></span>' +
         '<span>样本 ' + st.count + ' 只</span></div>'
-      : '<div class="dg-wstat muted">已定版 ' + rows.length + ' 只 · 次日收盘后自动回验命中率</div>';
+      : '<div class="dg-wstat muted">已定版 ' + rows.length + ' 只 · 次日收盘后进入本页回验命中率</div>';
     box.innerHTML = statHtml +
       '<table class="dg-wtable"><thead><tr><th>定版日</th><th>标的</th><th>板块</th>' +
-      '<th>评分</th><th>连板</th><th>次日</th><th>追买高点</th><th>命中</th></tr></thead><tbody>' +
+      '<th>评分</th><th>连板</th><th>次日</th><th>次日最高涨幅</th><th>命中</th></tr></thead><tbody>' +
       rows.map(function (p, i) {
         var day = String(p.date || '').slice(5);
         var hit = p.hit_stock == null ? '<span class="dg-na">待验</span>'

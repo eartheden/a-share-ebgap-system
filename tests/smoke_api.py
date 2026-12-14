@@ -1,19 +1,18 @@
-"""接口冒烟测试 · 需要服务已在 8899 端口运行
-
-用法：
-    python3 server.py &          # 先起服务
-    python3 tests/smoke_api.py   # 再跑冒烟
-
-只依赖标准库，检查所有主要接口返回 200 且结构正确。
-"""
+"""使用独立的临时数据库和本机随机端口。外部行情接口需要联网。"""
+from pathlib import Path
+import secrets
+import tempfile
+import threading
 import json
 import sys
 import urllib.error
 import urllib.parse
 import urllib.request
 
-BASE = 'http://127.0.0.1:8899'
-ORIGIN = BASE
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import ai_core
+import server
+import store
 
 # (名称, 路径, 校验函数, 是否需要登录)
 CASES = [
@@ -21,6 +20,8 @@ CASES = [
     ('auth/me', '/api/auth/me', lambda j: j.get('ok') is True, False),
     ('market/index', '/api/market/index', lambda j: 'data' in j, True),
     ('market/list', '/api/market/list?pn=1&pz=3', lambda j: 'data' in j, True),
+    ('market/fundamentals', '/api/market/fundamentals', lambda j: len(j.get('rows', {})) > 1000, True),
+    ('advice/evaluation', '/api/advice/evaluation?hz=S', lambda j: j.get('count') == 0 and j.get('days') == 5, True),
     ('market/limitup', '/api/market/limitup', lambda j: j.get('ok') is True, True),
     ('auth/login', '/api/auth/login', lambda j: j.get('ok') is True, False),
     ('paper/list', '/api/paper/list', lambda j: j.get('ok') is True, True),
@@ -52,10 +53,10 @@ def call(path, method='GET', body=None, cookie=None):
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(BASE + path, data=data, method=method,
                                  headers={'Content-Type': 'application/json',
-                                          'Origin': ORIGIN})
+                                          'Origin': BASE})
     if cookie:
         req.add_header('Cookie', cookie)
-    with urllib.request.urlopen(req, timeout=15) as r:
+    with urllib.request.urlopen(req, timeout=45) as r:
         raw = r.read()
         set_cookie = r.headers.get('Set-Cookie')
         return raw, (set_cookie.split(';')[0] if set_cookie else cookie)
@@ -66,8 +67,9 @@ def main():
     print('接口冒烟测试 · %s\n' % BASE)
     # 先登录拿 cookie，后续需要鉴权的接口都用它
     try:
-        raw, cookie = call('/api/auth/login', 'POST',
-                           {'username': 'admin', 'password': 'admin123456'})
+        account = dict(username='smokeuser', password=secrets.token_hex(16))
+        call('/api/auth/register', 'POST', account)
+        raw, cookie = call('/api/auth/login', 'POST', account)
         login_payload = json.loads(raw)
         if not login_payload.get('ok'):
             print('登录失败，无法继续：', login_payload)
@@ -83,7 +85,7 @@ def main():
             else:
                 raw, _ = call(path, cookie=cookie if need_auth else None)
                 payload = (json.loads(raw)
-                           if path.endswith(('.json', '')) and raw[:1] in (b'{', b'[')
+                           if raw[:1] in (b'{', b'[')
                            else raw)
             good = check(payload)
         except Exception as e:
@@ -102,4 +104,16 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    with tempfile.TemporaryDirectory() as tmp:
+        server.DB = store.DB = str(Path(tmp) / 'test.db')
+        server.CONF = ai_core.CONF = str(Path(tmp) / 'test.json')
+        store.db_init()
+        with server.ThreadingHTTPServer(('127.0.0.1', 0), server.Handler) as httpd:
+            BASE = 'http://127.0.0.1:%d' % httpd.server_port
+            worker = threading.Thread(target=httpd.serve_forever, daemon=True)
+            worker.start()
+            try:
+                main()
+            finally:
+                httpd.shutdown()
+                worker.join()

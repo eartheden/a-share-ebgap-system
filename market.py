@@ -7,6 +7,7 @@ import concurrent.futures
 import datetime
 import http.client
 import json
+import math
 import os
 import socket
 import ssl
@@ -16,6 +17,7 @@ import urllib.parse
 import urllib.request
 
 from store import db_conn
+from evaluation import BEIJING, closed_index, stock_bars
 
 DOH_URL = 'https://223.5.5.5/resolve'
 MARKET_HOST = 'push2.eastmoney.com'
@@ -170,7 +172,7 @@ _EM_TYPE_TO_BOARD = {
 def _f(v, default=0.0):
     try:
         x = float(v)
-        return x if x == x else default   # 过滤 NaN
+        return x if math.isfinite(x) else default
     except (TypeError, ValueError):
         return default
 
@@ -192,7 +194,12 @@ def _rank_to_em(item):
     raw = str(item.get('code') or '')
     code = raw[2:] if raw[:2] in ('sh', 'sz') else raw
     price = _f(item.get('zxj'))
-    pct = _f(item.get('zdf'))
+    pct = _f(item.get('zdf'), None)
+    net = _f(item.get('zljlr'), None)
+    buy5 = _f(item.get('zllr_d5'), None)
+    sell5 = _f(item.get('zllc_d5'), None)
+    # 五日累计包含今天，先扣掉当日净额，避免同一笔资金重复确认。
+    prior = (buy5 - sell5 - net) if None not in (buy5, sell5, net) else None
     prev = price - _f(item.get('zd'))
     board = _EM_TYPE_TO_BOARD.get(str(item.get('stock_type')), '主板')
     return {
@@ -210,14 +217,17 @@ def _rank_to_em(item):
         'f18': prev,                        # 昨收
         'f20': _f(item.get('zsz')) * 1e8,   # 总市值（亿 → 元）
         'f21': _f(item.get('ltsz')) * 1e8,  # 流通市值
-        'f24': _f(item.get('zdf_d60')),     # 近 60 日涨幅 %
-        'f25': _f(item.get('zdf_y')),       # 年内涨幅 %
-        'f26': 0,                           # 上市日期缺失
-        'f37': 0,                           # ROE 缺失（质量分退化为中性）
-        'f46': 0,                           # 净利同比缺失
-        'f62': _f(item.get('zljlr')) * 1e4, # 主力净流入（万元 → 元）
+        'd5': _f(item.get('zdf_d5'), None),
+        'd20': _f(item.get('zdf_d20'), None),
+        'priorNet': prior * 1e4 if prior is not None else None,
+        'f24': _f(item.get('zdf_d60'), None),     # 近 60 日涨幅 %
+        'f25': _f(item.get('zdf_y'), None),       # 年内涨幅 %
+        'f26': None,                           # 上市日期缺失
+        'f37': None,                           # ROE 缺失（质量分退化为中性）
+        'f46': None,                           # 净利同比缺失
+        'f62': net * 1e4 if net is not None else None, # 主力净流入（万元 → 元）
         'f100': board,                      # 行业退化为板块
-        'f115': _f(item.get('pe_ttm')),     # PE(TTM)
+        'f115': _f(item.get('pe_ttm'), None),     # PE(TTM)
     }
 
 
@@ -236,21 +246,28 @@ def tencent_snapshot(ttl=60):
         rows = [_rank_to_em(x) for x in first]
         pages = max(1, (total + 199) // 200)
         if pages > 1:
-            from concurrent.futures import ThreadPoolExecutor
-            with ThreadPoolExecutor(max_workers=6) as ex:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=6) as ex:
                 futs = [ex.submit(_tencent_rank_page, i * 200, 200) for i in range(1, pages)]
-                for fut in futs:
+                for i, fut in enumerate(futs, 1):
                     try:
-                        page, _ = fut.result()
+                        page, count = fut.result()
                     except Exception:
-                        continue
+                        page, count = _tencent_rank_page(i * 200, 200)
+                    if count != total or not page:
+                        raise ValueError('腾讯行情分页发生变化，请刷新')
                     rows.extend(_rank_to_em(x) for x in page)
+        if total <= 0 or len(rows) != total:
+            raise ValueError('腾讯行情返回不完整')
         seen, out = set(), []
         for r in rows:
-            if not r['f12'] or r['f12'] in seen or r['f2'] <= 0:
+            if not r['f12'] or r['f12'] in seen:
                 continue
             seen.add(r['f12'])
-            out.append(r)
+            if r['f2'] > 0:
+                out.append(r)
+        # 涨幅排序在翻页期间会变动。小幅重复可去重，明显缺页不能冒充完整行情。
+        if len(seen) < total * 0.98 or not out:
+            raise ValueError('腾讯行情重复过多或缺少价格')
         with _cache_lock:
             _tencent_cache.update({'at': time.time(), 'rows': out, 'total': len(out)})
         return out, len(out)
@@ -473,11 +490,12 @@ def _compute_limitup_snapshot(now):
         else:
             dist['lt7dn'] += 1
 
+        net = _f(r.get('f62'), None)
         item = {
             'code': r.get('f12'), 'name': r.get('f14'),
             'price': _f(r.get('f2')), 'pct': pct,
             'turnover': _f(r.get('f8')), 'fcap': _f(r.get('f21')) / 1e8,
-            'amount': _f(r.get('f6')) / 1e8, 'inflow': _f(r.get('f62')) / 1e8,
+            'amount': _f(r.get('f6')) / 1e8, 'inflow': net / 1e8 if net is not None else None,
             'ind': r.get('f100') or '其他', 'board': thr,
         }
         if is_lu:
@@ -485,8 +503,8 @@ def _compute_limitup_snapshot(now):
         if is_ld:
             ld.append(item)
 
-    lu.sort(key=lambda x: (-x['pct'], -x['inflow']))
-    ld.sort(key=lambda x: (x['pct'], x['inflow']))
+    lu.sort(key=lambda x: (-x['pct'], x['inflow'] is None, -(x['inflow'] or 0)))
+    ld.sort(key=lambda x: (x['pct'], x['inflow'] is None, x['inflow'] or 0))
 
     # 行业（板块）资金：按 f100 聚合涨停数与主力净流入
     ind_map = {}
@@ -510,7 +528,7 @@ def _compute_limitup_snapshot(now):
         [{'code': r.get('f12'), 'name': r.get('f14'), 'pct': _f(r.get('f3')),
           'inflow': _f(r.get('f62')) / 1e8, 'fcap': _f(r.get('f21')) / 1e8,
           'ind': r.get('f100') or '其他'}
-         for r in rows if isinstance(r.get('f3'), (int, float)) and r['f3'] > 0],
+         for r in rows if isinstance(r.get('f3'), (int, float)) and r['f3'] > 0 and _f(r.get('f62')) > 0],
         key=lambda x: -x['inflow'])[:12]
 
     payload = {
@@ -1019,12 +1037,12 @@ def dragon_score(item, board_num, sector_lu):
         elif inflow >= 1: s += 9
         elif inflow >= 0.5: s += 5
         elif inflow > 0: s += 2
-        else: s -= 8                          # 净流出还涨停，封板质量差
+        elif inflow < 0: s -= 8               # 净流出还涨停，封板质量差
     if 3 <= turnover <= 20: s += 12
     elif turnover > 30: s -= 6                # 换手过高，分歧大
-    elif turnover < 1: s += 4
+    elif 0 < turnover < 1: s += 4
     if 20 <= fcap <= 200: s += 10             # 中小盘优先
-    elif fcap < 20: s += 5
+    elif 0 < fcap < 20: s += 5
     elif fcap > 500: s -= 6                   # 大盘股连板难
     s += min(10, board_num * 3)               # 连板高度加分
     s += min(8, sector_lu * 2)                # 板块联动加分
@@ -1043,14 +1061,13 @@ def dragon_snapshot(user_id):
     if not payload.get('ok'):
         return {'ok': False, 'error': '行情快照获取失败'}
 
-    today = time.strftime('%Y-%m-%d', time.localtime())
-    today_ymd = time.strftime('%Y%m%d', time.localtime())
+    now_bj = datetime.datetime.now(BEIJING)
+    today = now_bj.date().isoformat()
+    today_ymd = today.replace('-', '')
+    if now_bj.weekday() >= 5 or (now_bj.hour, now_bj.minute) < (9, 30):
+        return {'ok': False, 'error': '请在交易日开盘后生成清单'}
     lu = payload.get('list') or []
-    sectors = payload.get('sectors') or []
     tx_map = {x.get('code'): x for x in lu if x.get('code')}
-    sec_map = {}
-    for d in sectors:
-        sec_map[d.get('name')] = d.get('lu') or 0
 
     # 历史不足时先补齐：东财池接口支持按日期回溯，一次并发拉 15 个交易日，
     # 情绪趋势才不是"一根柱子"。已有日期会跳过，重复点不会重复拉。
@@ -1123,6 +1140,11 @@ def dragon_snapshot(user_id):
 
     if pool_ok:
         rows = pool['list']
+        # 腾讯板块名与东财行业名不对应。按同一份完整涨停池计算行业联动。
+        sec_map = {}
+        for r in rows:
+            if r.get('ind') and r['ind'] != '其他':
+                sec_map[r['ind']] = sec_map.get(r['ind'], 0) + 1
         board_source = 'eastmoney'
     else:
         rows = [{'code': x.get('code'), 'name': x.get('name'), 'ind': x.get('ind'),
@@ -1131,6 +1153,7 @@ def dragon_snapshot(user_id):
                  'amount': x.get('amount'), 'fund': None, 'zbc': 0,
                  'fbt': '', 'board': None}
                 for x in lu if x.get('code')]
+        sec_map = {}  # 主板和创业板不是行业
         board_source = 'inferred'
 
     picks = []
@@ -1153,7 +1176,7 @@ def dragon_snapshot(user_id):
             'fcap': r.get('fcap') or tx.get('fcap'),
             'zbc': r.get('zbc') or 0,
         }
-        sc = dragon_score(item, bn, sec_map.get(ind, 0))
+        sc = dragon_score(item, bn, max(0, sec_map.get(ind, 0) - 1))
         fund = item['fund']
         amt = item['amount'] or 0
         ratio = round(fund / amt, 2) if (fund is not None and amt > 0) else None
@@ -1168,11 +1191,11 @@ def dragon_snapshot(user_id):
         if 20 <= (item['fcap'] or 0) <= 200: reasons.append('中小盘易连板')
         if sec_map.get(ind, 0) >= 3: reasons.append('板块联动')
         if zbc >= 2: reasons.append('炸板 %d 次·封板不牢' % zbc)
-        if inflow is not None and inflow <= 0: reasons.append('主力净流出·封板质量差')
+        if inflow is not None and inflow < 0: reasons.append('主力净流出·封板质量差')
 
         # 风险分组：主力净流出，或炸板 ≥4 次（反复开板说明封不住，
         # 炸 1–2 次只是正常换手，只扣分不降级）。
-        risk = (inflow is not None and inflow <= 0) or zbc >= 4
+        risk = (inflow is not None and inflow < 0) or zbc >= 4
         if not reasons: reasons.append('首板' if bn <= 1 else '连板')
         picks.append({
             'code': code, 'name': r.get('name') or tx.get('name'), 'ind': ind,
@@ -1186,7 +1209,7 @@ def dragon_snapshot(user_id):
             'flag': 'risk' if risk else 'pick',
             'reason': '、'.join(reasons[:4]),
         })
-    picks.sort(key=lambda x: (-x['score'], -x['board_num']))
+    picks.sort(key=lambda x: (-x['score'], -x['board_num'], x['code']))
     normal = [p for p in picks if p['flag'] == 'pick'][:10]
     risk = [p for p in picks if p['flag'] == 'risk']
     picks = normal + risk
@@ -1212,8 +1235,8 @@ def dragon_snapshot(user_id):
         else:
             emotion = '冰点' if lu_n < 20 else ('启动' if lu_n < 40 else ('发酵' if lu_n < 70 else '高潮'))
 
-    pool_codes = [p['code'] for p in picks if p.get('code')]
-    all_codes = pool_codes if pool_ok else [x.get('code') for x in lu if x.get('code')]
+    # 连板推断与昨日涨停统计需要全集，不能只存截断后的前十名。
+    all_codes = sorted({r['code'] for r in rows if r.get('code')})
     with db_conn() as c:
         c.execute('''INSERT OR REPLACE INTO zt_daily
             (date, limit_up, limit_down, up_ratio, amount, max_board,
@@ -1421,17 +1444,18 @@ def dragon_list(user_id, date=None, days=1):
 
 def _watch_stats(rows):
     """命中率统计：个股=次日收涨，方向=同行业次日有涨停。"""
-    rows = [r for r in (rows or []) if r.get('verified_at')]
+    rows = [dict(r) for r in (rows or []) if r['verified_at'] and r['next_pct'] is not None]
     if not rows:
         return {'count': 0, 'stock_rate': None, 'dir_rate': None,
                 'avg_next': None, 'avg_high': None}
     def avg(key):
         vals = [r[key] for r in rows if r.get(key) is not None]
         return round(sum(vals) / len(vals), 2) if vals else None
+    dirs = [r for r in rows if r.get('hit_direction') is not None]
     return {
         'count': len(rows),
         'stock_rate': round(sum(1 for r in rows if r.get('hit_stock') == 1) * 100.0 / len(rows), 1),
-        'dir_rate': round(sum(1 for r in rows if r.get('hit_direction') == 1) * 100.0 / len(rows), 1),
+        'dir_rate': round(sum(r['hit_direction'] for r in dirs) * 100.0 / len(dirs), 1) if dirs else None,
         'avg_next': avg('next_pct'),
         'avg_high': avg('next_high_pct'),
     }
@@ -1439,8 +1463,12 @@ def _watch_stats(rows):
 
 def dragon_seal(user_id, top=5):
     """按当日选股引擎评分定版明日关注清单（幂等，已有则不覆盖）。"""
-    today = time.strftime('%Y-%m-%d')
+    now = datetime.datetime.now(BEIJING)
+    today = now.date().isoformat()
+    if (now.hour, now.minute) < (15, 10) or today not in closed_index(now):
+        return {'ok': False, 'error': '请在当日收盘数据就绪后（北京时间 15:10 起）定版'}
     with db_conn() as c:
+        c.execute('BEGIN IMMEDIATE')
         old = c.execute('SELECT * FROM dragon_watch WHERE date=? ORDER BY score DESC',
                         (today,)).fetchall()
         if old:
@@ -1469,45 +1497,49 @@ def dragon_seal(user_id, top=5):
 
 def dragon_verify():
     """回验最近一个已定版但未验证的交易日；没有新待验则返回历史统计。"""
-    today = time.strftime('%Y-%m-%d')
+    now = datetime.datetime.now(BEIJING)
     with db_conn() as c:
-        row = c.execute('''SELECT date FROM dragon_watch
-            WHERE verified_at IS NULL AND date < ? ORDER BY date DESC LIMIT 1''',
-            (today,)).fetchone()
-        if not row:
-            done = [dict(r) for r in c.execute('''SELECT * FROM dragon_watch
-                WHERE verified_at IS NOT NULL ORDER BY date DESC LIMIT 20''').fetchall()]
-            return {'ok': True, 'new': False, 'history': done,
-                    'stats': _watch_stats(done)}
-        d = row['date']
-        rows = [dict(r) for r in c.execute(
-            'SELECT * FROM dragon_watch WHERE date=?', (d,)).fetchall()]
-    quotes = _batch_quotes([r['code'] for r in rows])
-    # 方向命中：该行业当日有涨停（用东财涨停池 hybk 聚合的真实行业）
-    pool = em_pool('zt')
-    hot = set()
-    if pool.get('ok'):
-        for r in (pool.get('list') or []):
-            if r.get('ind'):
-                hot.add(r['ind'])
-    stamp = time.strftime('%Y-%m-%d %H:%M:%S')
+        pending = c.execute('''SELECT date, code, ind FROM dragon_watch
+            WHERE verified_at IS NULL AND date < ? ORDER BY date DESC''',
+            (now.date().isoformat(),)).fetchall()
+    if not pending:
+        return {'ok': True, 'new': False, 'stats': dragon_watch_list()['stats']}
+    days = sorted(closed_index(now))
+    next_day = dict(zip(days, days[1:]))
+    groups = {}
+    for row in pending:
+        if row['date'] in next_day:
+            groups.setdefault(row['date'], []).append(row)
+    # 有停牌时跳过不可算的记录，保留待验状态。从新到旧处理首个可回验的批次。
+    available = []
+    for d, rows in groups.items():
+        target = next_day[d]
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as ex:
+            quotes = ex.map(stock_bars, [r['code'] for r in rows])
+            available = [(r,b) for r,b in zip(rows,quotes) if d in b and target in b]
+        if available:
+            break
+    if not available:
+        return {'ok': True, 'new': False, 'stats': dragon_watch_list()['stats']}
+    pool = em_pool('zt', target.replace('-', ''))
+    hot = {r['ind'] for r in pool.get('list', []) if r.get('ind')}
+    updates = []
+    for row, bars in available:
+        base = bars[d][1]
+        pct = round((bars[target][1]/base-1)*100, 2)
+        hp = round((bars[target][2]/base-1)*100, 2)
+        direction = None
+        if hot and row['ind'] not in (None, '', '其他', '主板', '创业板', '科创板'):
+            direction = int(row['ind'] in hot)
+        updates.append((target, pct, hp, int(pct>0), direction, now.isoformat(), d, row['code']))
     with db_conn() as c:
-        for r in rows:
-            q = quotes.get(r['code']) or {}
-            pct = q.get('pct')
-            high = q.get('high')
-            base = r.get('base_price')
-            hp = (round((high / base - 1) * 100, 2)
-                  if high is not None and base and base > 0 else None)
-            c.execute('''UPDATE dragon_watch SET verify_date=?, next_pct=?, next_high_pct=?,
-                hit_stock=?, hit_direction=?, verified_at=? WHERE date=? AND code=?''',
-                (today, pct, hp, 1 if (pct is not None and pct > 0) else 0,
-                 1 if (r['ind'] in hot) else 0, stamp, d, r['code']))
+        c.executemany('''UPDATE dragon_watch SET verify_date=?, next_pct=?, next_high_pct=?,
+            hit_stock=?, hit_direction=?, verified_at=? WHERE date=? AND code=? AND verified_at IS NULL''', updates)
         c.commit()
         done = [dict(r) for r in c.execute('''SELECT * FROM dragon_watch
             WHERE verified_at IS NOT NULL ORDER BY date DESC LIMIT 20''').fetchall()]
         batch = [r for r in done if r['date'] == d]
-    return {'ok': True, 'new': True, 'date': d, 'batch': batch,
+    return {'ok': True, 'new': bool(updates), 'date': d, 'batch': batch,
             'history': done, 'stats': _watch_stats(done)}
 
 

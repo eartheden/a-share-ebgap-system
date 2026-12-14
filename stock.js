@@ -54,7 +54,7 @@
     });
   }
 
-  function num(x) { var v = Number(x); return isFinite(v) ? v : null; }
+  function num(x) { if (x == null || String(x).trim() === '') return null; var v = Number(x); return isFinite(v) ? v : null; }
   function clamp(x, a, b) { return Math.max(a, Math.min(b, x)); }
   function f1(x) { return (x === null || x === undefined || !isFinite(x)) ? '—' : Number(x).toFixed(1); }
   function f2(x) { return (x === null || x === undefined || !isFinite(x)) ? '—' : Number(x).toFixed(2); }
@@ -69,7 +69,7 @@
     return (Math.abs(v) >= 100 ? v.toFixed(0) : v.toFixed(2)) + ' 亿';
   }
   function pctile(arr, v) {
-    if (!arr.length || !isFinite(v)) return null;
+    if (!arr.length || v == null || !isFinite(v)) return null;
     var c = 0;
     for (var i = 0; i < arr.length; i++) if (arr[i] < v) c++;
     return c / arr.length * 100;
@@ -157,7 +157,7 @@
         var a = line.split(',');
         return {
           d: a[0], o: +a[1], c: +a[2], h: +a[3], l: +a[4],
-          v: +a[5], amt: +a[6], amp: +a[7], chg: +a[8], chgPct: +a[9], turn: +a[10]
+          v: +a[5], amt: +a[6], amp: +a[7], chg: num(a[9]), chgPct: num(a[8]), turn: +a[10]
         };
       });
     });
@@ -650,6 +650,10 @@
       }
     }
 
+    if (ctx.incomplete && ORDER.indexOf(key) < ORDER.indexOf('watch')) {
+      key = 'watch';
+      reasons.push('缺少估值或盈利数据，暂不生成买入结论');
+    }
     if (ctx.loss) {
       if (ORDER.indexOf(key) < ORDER.indexOf('watch')) {
         key = 'watch';
@@ -710,9 +714,10 @@
     /* ---- 估值 ---- */
     // 统一用 PE(TTM)：优先取估值序列最新一条，保证与历史分位同口径
     var v0 = val[0] || null;
-    var pe = (v0 && v0.pe > 0) ? v0.pe : (q.pe > 0 ? q.pe : null);
+    var pe = (v0 && v0.pe != null) ? v0.pe : q.pe;
     var pb = (v0 && v0.pb > 0) ? v0.pb : (q.pb > 0 ? q.pb : null);
-    var loss = !(pe > 0);
+    var loss = pe != null && pe < 0;
+    if (!(pe > 0)) pe = null;
     var peSeries = val.map(function (x) { return x.pe; }).filter(function (x) { return x > 0; });
     var pbSeries = val.map(function (x) { return x.pb; }).filter(function (x) { return x > 0; });
     var pe5 = peSeries.slice(0, Math.min(1250, peSeries.length));
@@ -766,7 +771,7 @@
     var total = (d1.s * W.d1 + d2.s * W.d2 + d3.s * W.d3 + d4.s * W.d4 + d5.s * W.d5 + d6.s * W.d6) / 100;
 
     var verdict = decide(total, dims, {
-      loss: loss,
+      loss: loss, incomplete: !loss && (pe === null || roe == null || profitYoY == null),
       bearTrend: !!(ind.ma[20] && ind.ma[60] && price < ind.ma[60] && ind.ma[20] < ind.ma[60])
     });
 
@@ -1069,7 +1074,7 @@
       '<div class="card sa-panel">' +
       '<div class="card-h"><h2>估值</h2><span class="hint">D1 · ' + f0(A.dims.d1) + ' 分</span></div>' +
       '<div class="sa-kvs">' +
-      kv('PE(TTM)', A.pe > 0 ? f2(A.pe) + ' 倍' : '亏损') +
+      kv('PE(TTM)', A.pe > 0 ? f2(A.pe) + ' 倍' : A.loss ? '亏损' : '—') +
       kv('PE 近 5 年分位', A.pePct === null ? '—' : f0(A.pePct) + '%') +
       kv('PB', A.pb ? f2(A.pb) + ' 倍' : '—') +
       kv('PB 近 5 年分位', A.pbPct === null ? '—' : f0(A.pbPct) + '%') +

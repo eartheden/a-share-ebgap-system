@@ -4,6 +4,8 @@
 依赖：标准库 sqlite3/time、同目录 auth 模块、由 core 注入的 DB 路径。
 """
 import json
+import math
+import re
 import os
 import sqlite3
 import time
@@ -11,7 +13,7 @@ import time
 import auth
 
 def _is_pos_num(v):
-    return isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v > 0
 
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -190,6 +192,7 @@ def db_init():
         # 会员系统：用户 / 会话 / AI 配置表，以及老库补 user_id 列
         auth.init_schema(c)
         _migrate_daily_advice_pk(c)
+        _ensure_cols(c, 'daily_advice', [('initial', 'TEXT')])
         c.commit()
 
 
@@ -239,6 +242,7 @@ def paper_buy(d, user_id):
     else:
         meta = str(meta)[:8000]
     with db_conn() as c:
+        c.execute('BEGIN IMMEDIATE')  # 同一持仓的判重与写入不可被另一个请求插入
         dup = c.execute(
             "SELECT * FROM paper_trades WHERE user_id=? AND code=? AND source=? AND status='open'",
             (user_id, code, source)).fetchone()
@@ -279,6 +283,7 @@ def paper_close(d, user_id):
     if not tid or not _is_pos_num(price):
         raise ValueError('缺少 id 或 price')
     with db_conn() as c:
+        c.execute('BEGIN IMMEDIATE')
         row = c.execute(
             "SELECT * FROM paper_trades WHERE user_id=? AND id = ? AND status = 'open'", (user_id, tid)).fetchone()
         if not row:
@@ -384,8 +389,13 @@ def advice_upsert(d, user_id):
     picks = d.get('picks')
     if not date or not isinstance(picks, list) or not picks:
         raise ValueError('缺少 date 或 picks')
+    for pick in picks:
+        if (not isinstance(pick, dict) or not re.fullmatch(r'[0-9]{6}', str(pick.get('code')))
+                or not _is_pos_num(pick.get('price'))
+                or pick.get('hz') not in (None, 'S', 'M', 'L')):
+            raise ValueError('建议价格或周期无效')
     slim = [{
-        'code': p.get('code'), 'name': p.get('name'), 'ind': p.get('ind'),
+        'code': str(p.get('code')), 'name': p.get('name'), 'ind': p.get('ind'),
         'price': p.get('price'), 'score': p.get('score'),
         'suggest_low': p.get('suggest_low'), 'suggest_high': p.get('suggest_high'),
         'stop': p.get('stop'), 't1': p.get('t1'), 't2': p.get('t2'),
@@ -393,17 +403,22 @@ def advice_upsert(d, user_id):
         # 周期档：S 短线 / M 中线 / L 长线（三档各自最多 12 只，总计最多 36 条）
         'hz': p.get('hz'),
     } for p in picks[:36]]
+    # 首次推荐用于跟踪，最新计划仍随刷新更新。旧记录未保存首次名单，保持旧版标记。
+    initial = json.dumps(dict(picks=slim, regime=d.get('regime'), temp=d.get('temp'),
+                              version=d.get('version'), source=d.get('source'), settings=d.get('settings'),
+                              recorded_at=int(time.time())), ensure_ascii=False, allow_nan=False)
     with db_conn() as c:
         c.execute('''
-            INSERT INTO daily_advice (date, regime, regime_label, temp, pos_text, note, picks, updated_at, user_id)
-            VALUES (?,?,?,?,?,?,?, datetime('now','localtime'), ?)
+            INSERT INTO daily_advice (date, regime, regime_label, temp, pos_text, note, picks, updated_at, user_id, initial)
+            VALUES (?,?,?,?,?,?,?, datetime('now','localtime'), ?, ?)
             ON CONFLICT(user_id, date) DO UPDATE SET
+                initial=COALESCE(daily_advice.initial, excluded.initial),
                 regime=excluded.regime, regime_label=excluded.regime_label,
                 temp=excluded.temp, pos_text=excluded.pos_text,
                 note=excluded.note, picks=excluded.picks,
                 updated_at=datetime('now','localtime')
         ''', (date, d.get('regime'), d.get('regime_label'), d.get('temp'),
-              d.get('pos_text'), d.get('note'), json.dumps(slim, ensure_ascii=False), user_id))
+              d.get('pos_text'), d.get('note'), json.dumps(slim, ensure_ascii=False), user_id, initial))
         c.commit()
     return {'ok': True}
 
@@ -423,6 +438,8 @@ def advice_get(date=None, limit=20, user_id=None):
             item['picks'] = json.loads(item.get('picks') or '[]')
         except Exception:
             item['picks'] = []
+        if item.get('initial'):
+            item['initial'] = json.loads(item['initial'])
         out.append(item)
     return out
 

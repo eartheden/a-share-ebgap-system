@@ -107,6 +107,9 @@ HORIZON_BRIEF = {
 
 
 def build_user_prompt(payload):
+    def percent(value):
+        return '—' if value is None else '%+.1f%%' % value
+
     mkt = payload.get('mkt') or {}
     picks = payload.get('picks') or []
     hz = payload.get('horizon') or {}
@@ -127,26 +130,31 @@ def build_user_prompt(payload):
     lines.append('')
     lines.append('【候选名单】以下 %d 只已通过「%s」档的硬性过滤，'
                  '综合分是七维加权后按本档口径合成：D1 资金动能、D2 量价强度、D3 位置空间、'
-                 'D4 行业动能、D5 流动性、D6 质量安全、D7 前瞻信号（吸筹潜伏/蓄势/未透支/行业轮动位，'
-                 '短线权重最高，用于避免追当日涨幅榜）；V 为估值分（PE/PB 行业相对水平）。'
-                 '注意：名单刻意排除了当日涨幅过大、位置过高的追高标的。'
+                 'D4 行业动能、D5 流动性、D6 质量安全、D7 信号确认。'
+                 'V 为估值分。综合分已经扣除波动与资料缺失罚分。'
+                 '缺少的多日数据可能对应中性分，不能推断为实际资金流或涨幅。'
                  % (len(picks), hz_label.split('（')[0]))
     for i, p in enumerate(picks, 1):
         fw = p.get('forward') or {}
         lines.append(
             '%d. %s %s | 行业 %s | 现价 %.2f (%+.2f%%) | 综合 %.1f | D1-D7: %s,%s,%s,%s,%s,%s,%s | V %s | '
-            '前瞻细分[吸筹%s/蓄势%s/空间%s/轮动%s] | '
+            '确认细分[此前资金%s/振幅换手%s/近期涨幅%s/行业热度%s] | '
             '主力净额 %.2f 亿（占成交额 %.1f%%）| 换手 %.1f%% | 量比 %.2f | 成交额 %.2f 亿 | 市值 %.0f 亿 | '
-            '近60日 %+.1f%% | 年内 %+.1f%% | PE %s | PB %s | ROE %s | 净利同比 %+.1f%%'
+            '近60日 %+.1f%% | 年内 %s | PE %s | PB %s | ROE %s | 净利同比 %s'
             % (i, p.get('code'), p.get('name'), p.get('ind'), p.get('price', 0), p.get('pct', 0),
                p.get('total', 0), p.get('d1'), p.get('d2'), p.get('d3'), p.get('d4'), p.get('d5'), p.get('d6'), p.get('d7', '—'),
                p.get('value', '—'),
                fw.get('absorb', '—'), fw.get('coil', '—'), fw.get('head', '—'), fw.get('rotation', '—'),
                (p.get('net') or 0) / 1e8, p.get('netRatio') or 0, p.get('turn') or 0, p.get('volRatio') or 0,
-               (p.get('amt') or 0) / 1e8, (p.get('cap') or 0) / 1e8, p.get('d60') or 0, p.get('ytd') or 0,
-               ('%.1f' % p['pe']) if (p.get('pe') or 0) > 0 else '亏损',
+               (p.get('amt') or 0) / 1e8, (p.get('cap') or 0) / 1e8, p.get('d60') or 0, percent(p.get('ytd')),
+               ('%.1f' % p['pe']) if p.get('pe') is not None else '—',
                ('%.2f' % p['pb']) if (p.get('pb') or 0) > 0 else '—',
-               ('%.1f%%' % p['roe']) if p.get('roe') else '—', p.get('npYoY') or 0))
+               percent(p.get('roe')), percent(p.get('npYoY'))))
+        prior = p.get('priorNet')
+        lines.append('此前4日主力净额 %s | 5日涨幅 %s | 20日涨幅 %s | 报告期 %s | 扣分 %s'
+                     % ('—' if prior is None else '%.2f 亿' % (prior / 1e8),
+                        percent(p.get('d5ret')), percent(p.get('d20')),
+                        p.get('period') or '—', p.get('penalty', '—')))
     lines.append('')
     lines.append('【你的任务】')
     lines.append('1) 用一句话概括这批「%s」候选的共同特征与主要风险；' % hz_label.split('（')[0])

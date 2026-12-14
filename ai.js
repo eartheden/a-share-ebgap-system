@@ -1,6 +1,6 @@
 /* A股股债利差系统 — AI 复核层
  *
- * 定位：不做全市场初筛（模型已经做了），只对量化模型筛出的 20 只候选做二次复核：
+ * 定位：不做全市场初筛（模型已经做了），只对量化模型筛出的 当前档推荐做二次复核：
  *   重排优先级、写出可验证的理由、指出该剔除谁、给一句执行纪律。
  *
  * 通信：全部走本机 server.py 的 /api/ai/*，API Key 只存在本机文件，永不进入页面。
@@ -79,9 +79,7 @@
   }
   function fingerprint(pl) {
     if (!pl) return '';
-    var s = (pl.quoteDate || '') + '|' + (pl.mkt ? pl.mkt.temp : '') +
-      '|' + (pl.horizon ? pl.horizon.key : 'S');
-    (pl.picks || []).forEach(function (x) { s += '|' + x.code + ':' + x.total; });
+    var s = JSON.stringify([pl, S.status && S.status.provider, S.status && S.status.model]);
     var h = 0;
     for (var i = 0; i < s.length; i++) { h = (h * 31 + s.charCodeAt(i)) | 0; }
     return String(h);
@@ -168,10 +166,10 @@
     } else {
       var n = pl ? pl.picks.length : 0;
       body = !pl
-        ? '<div class="ai-cta"><p>等待行情数据加载完成后即可发起 AI 复核…</p></div>'
+        ? '<div class="ai-cta"><p>当前没有可复核的推荐，请等待行情或检查筛选条件。</p></div>'
         : '<div class="ai-cta"><p>模型已经把全市场压到 ' + n + ' 只候选。让 AI 结合行业逻辑与量价结构做二次判断：重排优先级、指出该剔除的、给一句执行纪律。</p>' +
         '<div class="ai-cta-row"><button class="pk-btn pk-btn-main" id="ai-run">让 AI 复核今天的候选</button>' +
-        '<span>只发送这 ' + n + ' 只的数值数据，不发任何个人信息；结果按交易日缓存，同一天不重复调用。</span></div></div>';
+        '<span>只发送这 ' + n + ' 只的数值数据，不发任何个人信息；结果按交易日缓存，名单与数据不变时复用结果。</span></div></div>';
     }
 
     box.innerHTML = head + body;
@@ -306,12 +304,13 @@
       var c = cacheRead(pl);
       if (c) { apply(c.result, c.at, c.model, c.usage); return; }
     }
-    var fp = fingerprint(pl);
+    var fp = fingerprint(pl), owner = uidSuffix();
     S.running = true;
     S.error = null;
     S.pendingFp = fp;
     render();
     api('review', pl).then(function (res) {
+      if (owner !== uidSuffix() || S.pendingFp !== fp) return;
       S.running = false;
       S.pendingFp = null;
       cacheWrite(pl, res.result, res.model, res.usage);
@@ -328,6 +327,7 @@
       }
       apply(res.result, Date.now(), res.model, res.usage);
     }).catch(function (e) {
+      if (owner !== uidSuffix() || S.pendingFp !== fp) return;
       S.running = false;
       S.pendingFp = null;
       S.error = e.message;
@@ -369,11 +369,13 @@
   }
 
   function mount() {
-    if (!el('pk-ai')) return;
+    if (!el('pk-ai') || (window.EB_AUTH && !EB_AUTH.me())) return;
 
     if (!S.booted) {
+      const user = uidSuffix();
       S.booted = true;
       api('status').then(function (st) {
+        if (user !== uidSuffix()) return;
         S.status = st;
         S.cfgProvider = st.provider || 'deepseek';
         S.loading = false;
@@ -381,6 +383,7 @@
         if (S.result) apply(S.result, S.at, S.model, S.usage);
         else render();
       }).catch(function () {
+        if (user !== uidSuffix()) return;
         S.loading = false;
         S.status = null;
         render();
@@ -392,16 +395,16 @@
       return;
     }
 
-    if (S.loading) return;
-    restore();
-    if (S.result) apply(S.result, S.at, S.model, S.usage);
-    else render();
+    check();
   }
 
   /* 参数被改动后调用：名单变了就丢掉旧结论，避免拿旧 AI 判断套新名单 */
   function check() {
     var pl = payload();
-    if (!pl || S.loading || S.running) return;
+    if (S.loading) return;
+    if (S.running && fingerprint(pl) === S.pendingFp) return;
+    if (S.running) { S.running = false; S.pendingFp = null; }
+    S.error = null;
     var fp = fingerprint(pl);
     if (S.result && S.resultFp === fp) return;   /* 已是最新，不动 */
     var c = cacheRead(pl);
@@ -427,7 +430,7 @@
       /* 关键：booted 也要清。未登录时 mount() 会把 booted 设为 true 但
          /api/ai/status 返回 401，若不重置，登录后永远不再拉状态，
          复核面板一直显示「连不上本机 AI 代理」。 */
-      S.booted = false;
+      S.booted = false; S.status = null; S.loading = true;
     }
   };
 

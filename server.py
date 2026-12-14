@@ -34,6 +34,8 @@ import urllib.parse
 import urllib.request
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
+from evaluation import evaluate
+from picker_data import picker_fundamentals
 import auth   # 会员系统：认证 / 会话 / 权限 / 数据隔离
 
 # AI 配置/调用层已拆到 ai_core.py
@@ -290,6 +292,8 @@ class Handler(SimpleHTTPRequestHandler):
         if self.path.startswith('/api/market/'):
             qs = urllib.parse.urlparse(self.path).query
             try:
+                if self.path.split('?')[0] == '/api/market/fundamentals':
+                    return self._json(picker_fundamentals())
                 if self.path.startswith('/api/market/list'):
                     return self._json(market_list_payload(qs))
                 if self.path.startswith('/api/market/index'):
@@ -343,6 +347,9 @@ class Handler(SimpleHTTPRequestHandler):
             try: days = min(90, max(1, int((params.get('days') or ['30'])[0])))
             except Exception: days = 30
             return self._json({'ok': True, 'series': dragon_emotion_series(days)})
+        if self.path.startswith('/api/advice/evaluation'):
+            params = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            return self._json(evaluate(uid, params.get('hz', ['S'])[0], params.get('version', ['4.0'])[0]))
         if self.path.startswith('/api/advice/daily') or self.path.startswith('/api/advice/list'):
             qs = urllib.parse.urlparse(self.path).query
             params = urllib.parse.parse_qs(qs)

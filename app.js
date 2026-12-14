@@ -56,14 +56,7 @@
   var CACHE = {};
   function series(key) {
     if (CACHE[key]) return CACHE[key];
-    var rows = D.index[key].rows;
-    var out = rows.map(function (r) {
-      var b = BONDMAP[r[0]];
-      return {
-        d: r[0], close: r[1], pe: r[2], dy: r[3],
-        bond: b, ey: 100 / r[2], erp: 100 / r[2] - b
-      };
-    });
+    var out = closedSeries(key);
     /* 当前点：盘中实时价 × 锚点 PE，独立于历史月末序列 */
     var lp = livePoint(key);
     if (lp) {
@@ -72,6 +65,18 @@
     }
     CACHE[key] = out;
     return out;
+  }
+  // 月度回测只读取已结束的月份，按日历月找终点，缺月不平移到下一个观测值。
+  function closedSeries(key) {
+    return D.index[key].rows.map(function (r) {
+      return {d:r[0], close:r[1], pe:r[2], dy:r[3], bond:BONDMAP[r[0]], ey:100/r[2], erp:100/r[2]-BONDMAP[r[0]]};
+    });
+  }
+  function forwardReturn(s, j, months) {
+    var parts = s[j].d.split('-');
+    var target = new Date(Date.UTC(+parts[0], +parts[1]-1+months, 1)).toISOString().slice(0,7);
+    var end = s.find(x => x.d === target);
+    return end && end.close > 0 && s[j].close > 0 ? (end.close/s[j].close-1)*100 : null;
   }
   function erpOf(o) { return S.bondMode === 'real' ? o.erp : o.ey - BOND_MEAN; }
   function erpArr(key, win) {
@@ -693,12 +698,13 @@
     }, true);
 
     /* 回测（序列较短时自动缩短起点，避免样本为 0） */
-    var s = series(S.idx), out = [];
+    var s = closedSeries(S.idx), out = [];
     var btStart = Math.min(60, Math.max(24, Math.floor(s.length * 0.35)));
     for (var j = btStart; j < s.length - 12; j++) {
       var w = s.slice(Math.max(0, j - 120), j).map(erpOf);
       var pp = pct(w, erpOf(s[j]));
-      var fwd = (s[j + 12].close / s[j].close - 1) * 100;
+      var fwd = forwardReturn(s,j,12);
+      if (fwd === null) continue;
       out.push({ p: pp, r: fwd });
     }
     var buckets = [[0, 20], [20, 40], [40, 60], [60, 80], [80, 100]];
@@ -734,7 +740,7 @@
         type: 'bar', barWidth: 42,
         data: agg.map(function (a) {
           return {
-            value: +a.avg.toFixed(2),
+            value: a.n ? +a.avg.toFixed(2) : null,
             itemStyle: { color: a.avg >= 0 ? 'rgba(192,68,42,.72)' : 'rgba(26,127,90,.72)', borderRadius: 3 },
             label: { position: a.avg >= 0 ? 'top' : 'bottom' }
           };
@@ -749,11 +755,15 @@
 
     var bh = '<thead><tr><th>利差分位区间</th><th class="num">样本月数</th><th class="num">未来12月平均收益</th><th class="num">胜率</th><th>读数</th></tr></thead><tbody>';
     agg.forEach(function (a, ai) {
+      if (!a.n) {
+        bh += '<tr><td>' + a.name + '</td><td class="num">0</td><td colspan="3">无到期样本</td></tr>';
+        return;
+      }
       var lowSide = ai <= 1;
       var read;
       if (lowSide) read = a.avg < 0 ? '符合预期：分位低时后续收益为负' : '不符合预期：低分位反而录得正收益';
-      else if (ai === 4) read = a.avg > 0 ? '符合预期：分位高时收益最好' : '不符合预期：高分位反而亏钱';
-      else read = a.avg > 0 ? '正收益，方向正确但幅度有限' : '负收益，方向正确';
+      else if (ai === 4) read = a.avg > 0 ? '高分位样本的平均收益为正' : '不符合预期：高分位反而亏钱';
+      else read = a.avg > 0 ? '平均收益为正' : a.avg < 0 ? '平均收益为负' : '平均收益持平';
       bh += '<tr><td><b>' + a.name + '</b></td><td class="num">' + a.n + '</td>' +
         '<td class="num ' + (a.avg >= 0 ? 'r' : 'g') + '">' + (a.avg >= 0 ? '+' : '') + f2(a.avg, 1) + '%</td>' +
         '<td class="num">' + f2(a.win, 0) + '%</td>' +
@@ -905,21 +915,23 @@
 
     /* 分位 → 收益映射（序列较短时自动缩短起点，窗口最长 120 个月） */
     var out = [];
-    var startJ = Math.min(60, Math.max(24, Math.floor(s.length * 0.35)));
-    for (var j = startJ; j < s.length - 3; j++) {
-      var w = s.slice(Math.max(0, j - 120), j).map(erpOf);
-      var pp = pct(w, erpOf(s[j]));
-      var fwd3 = j + 3 < s.length ? (s[j + 3].close / s[j].close - 1) * 100 : null;
-      var fwd6 = j + 6 < s.length ? (s[j + 6].close / s[j].close - 1) * 100 : null;
-      var fwd12 = j + 12 < s.length ? (s[j + 12].close / s[j].close - 1) * 100 : null;
-      var fwd24 = j + 24 < s.length ? (s[j + 24].close / s[j].close - 1) * 100 : null;
+    const history = closedSeries(key);
+    var startJ = Math.min(60, Math.max(24, Math.floor(history.length * 0.35)));
+    for (var j = startJ; j < history.length - 3; j++) {
+      var w = history.slice(Math.max(0, j - 120), j).map(erpOf);
+      var pp = pct(w, erpOf(history[j]));
+      var fwd3 = forwardReturn(history,j,3);
+      var fwd6 = forwardReturn(history,j,6);
+      var fwd12 = forwardReturn(history,j,12);
+      var fwd24 = forwardReturn(history,j,24);
+      if (fwd3 === null) continue;
       out.push({ p: pp, r3: fwd3, r6: fwd6, r12: fwd12, r24: fwd24 });
     }
     var buckets = [[0, 20], [20, 40], [40, 60], [60, 80], [80, 100]];
     var agg = buckets.map(function (b) {
       var xs2 = out.filter(function (x) { return x.p >= b[0] && x.p < (b[1] === 100 ? 101 : b[1]); });
       function avg(f) { var vs = xs2.map(function (x) { return x[f]; }).filter(function (v) { return v !== null; }); return vs.length ? mean(vs) : null; }
-      function win(f) { var vs = xs2.map(function (x) { return x[f]; }).filter(function (v) { return v !== null; }); return vs.length ? vs.filter(function (v) { return v > 0; }).length / vs.length * 100 : 0; }
+      function win(f) { var vs = xs2.map(function (x) { return x[f]; }).filter(function (v) { return v !== null; }); return vs.length ? vs.filter(function (v) { return v > 0; }).length / vs.length * 100 : null; }
       return {
         name: b[0] + '–' + b[1] + '%', n: xs2.length,
         r3: avg('r3'), r6: avg('r6'), r12: avg('r12'), r24: avg('r24'),
@@ -945,14 +957,14 @@
         trigger: 'item',
         formatter: function (p) {
           var a = agg[p.dataIndex];
-          return '分位 ' + a.name + '<br/>样本 ' + a.n + ' 个月<br/>3个月均收益：<b>' + (a.r3 === null ? '—' : f2(a.r3, 1) + '%') + '</b><br/>6个月均收益：<b>' + (a.r6 === null ? '—' : f2(a.r6, 1) + '%') + '</b><br/>12个月均收益：<b>' + (a.r12 === null ? '—' : f2(a.r12, 1) + '%') + '</b><br/>24个月均收益：<b>' + (a.r24 === null ? '—' : f2(a.r24, 1) + '%') + '</b><br/>12月胜率：' + f2(a.win12, 0) + '%';
+          return '分位 ' + a.name + '<br/>样本 ' + a.n + ' 个月<br/>3个月均收益：<b>' + (a.r3 === null ? '—' : f2(a.r3, 1) + '%') + '</b><br/>6个月均收益：<b>' + (a.r6 === null ? '—' : f2(a.r6, 1) + '%') + '</b><br/>12个月均收益：<b>' + (a.r12 === null ? '—' : f2(a.r12, 1) + '%') + '</b><br/>24个月均收益：<b>' + (a.r24 === null ? '—' : f2(a.r24, 1) + '%') + '</b><br/>12月胜率：' + (a.win12 == null ? '—' : f2(a.win12, 0) + '%');
         }
       },
       series: [
-        { name: '3个月', type: 'bar', barWidth: 18, data: agg.map(function (a) { return a.r3 === null ? 0 : +a.r3.toFixed(2); }), itemStyle: { color: 'rgba(49,107,157,.35)', borderRadius: 3 } },
-        { name: '6个月', type: 'bar', barWidth: 18, data: agg.map(function (a) { return a.r6 === null ? 0 : +a.r6.toFixed(2); }), itemStyle: { color: 'rgba(49,107,157,.55)', borderRadius: 3 } },
-        { name: '12个月', type: 'bar', barWidth: 18, data: agg.map(function (a) { return a.r12 === null ? 0 : +a.r12.toFixed(2); }), itemStyle: { color: 'rgba(49,107,157,.8)', borderRadius: 3 } },
-        { name: '24个月', type: 'bar', barWidth: 18, data: agg.map(function (a) { return a.r24 === null ? 0 : +a.r24.toFixed(2); }), itemStyle: { color: 'rgba(24,116,95,.7)', borderRadius: 3 } }
+        { name: '3个月', type: 'bar', barWidth: 18, data: agg.map(function (a) { return a.r3 === null ? null : +a.r3.toFixed(2); }), itemStyle: { color: 'rgba(49,107,157,.35)', borderRadius: 3 } },
+        { name: '6个月', type: 'bar', barWidth: 18, data: agg.map(function (a) { return a.r6 === null ? null : +a.r6.toFixed(2); }), itemStyle: { color: 'rgba(49,107,157,.55)', borderRadius: 3 } },
+        { name: '12个月', type: 'bar', barWidth: 18, data: agg.map(function (a) { return a.r12 === null ? null : +a.r12.toFixed(2); }), itemStyle: { color: 'rgba(49,107,157,.8)', borderRadius: 3 } },
+        { name: '24个月', type: 'bar', barWidth: 18, data: agg.map(function (a) { return a.r24 === null ? null : +a.r24.toFixed(2); }), itemStyle: { color: 'rgba(24,116,95,.7)', borderRadius: 3 } }
       ]
     }, true);
 
@@ -964,7 +976,7 @@
         '<td class="num ' + (a.r6 === null ? '' : a.r6 >= 0 ? 'r' : 'g') + '">' + (a.r6 === null ? '—' : (a.r6 >= 0 ? '+' : '') + f2(a.r6, 1) + '%') + '</td>' +
         '<td class="num ' + (a.r12 === null ? '' : a.r12 >= 0 ? 'r' : 'g') + '">' + (a.r12 === null ? '—' : (a.r12 >= 0 ? '+' : '') + f2(a.r12, 1) + '%') + '</td>' +
         '<td class="num ' + (a.r24 === null ? '' : a.r24 >= 0 ? 'r' : 'g') + '">' + (a.r24 === null ? '—' : (a.r24 >= 0 ? '+' : '') + f2(a.r24, 1) + '%') + '</td>' +
-        '<td class="num">' + f2(a.win12, 0) + '%</td></tr>';
+        '<td class="num">' + (a.win12 == null ? '—' : f2(a.win12, 0) + '%') + '</td></tr>';
     });
     document.getElementById('tbl-hist-bt').innerHTML = bh + '</tbody>';
 
@@ -1104,10 +1116,12 @@
       '</div></div>';
   }
 
-  /* 选股引擎 v3：全市场每日重算，打分与渲染全部在 picker.js，这里只做入口委托 */
+  /* 选股引擎 v4：打分在 picker_model.js，渲染在 picker.js，这里只做入口委托 */
   function renderPickWrap() {
     if (window.EB_PICKER && typeof window.EB_PICKER.render === 'function') {
+      if (window.EB_AUTH && !window.EB_AUTH.me()) return;
       window.EB_PICKER.render();
+      if (window.EB_AI) window.EB_AI.mount();
       /* 只有真正进入本页才判断要不要重抓；拖动权重/切模式不会触发全市场刷新 */
       if (typeof window.EB_PICKER.enter === 'function') window.EB_PICKER.enter();
       return;
@@ -1361,7 +1375,7 @@
       CACHE = {};
       syncCurrent();
       updateSide();
-      if (S.view && RENDER[S.view]) {
+      if (['overview','curve','signal','alloc','history'].includes(S.view) && RENDER[S.view]) {
         RENDER[S.view]();
         setTimeout(resizeAll, 30);
       }

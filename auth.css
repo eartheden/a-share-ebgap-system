@@ -304,3 +304,14 @@ body.auth-locked { overflow: hidden; }
   display: flex; align-items: center; justify-content: space-between;
   margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line2, #162136);
 }
+
+/* 登录后导航、用户卡和行情状态各占一列，避免行情落到第二行。 */
+@media (min-width:1121px) {
+  .side { grid-template-columns: 165px minmax(0,1fr) auto 150px; gap: 12px; }
+  .user-bar { margin: 0; padding: 6px 9px; max-width: 255px; }
+  .side-foot { grid-column: 4; }
+}
+@media (min-width:761px) and (max-width:1120px) {
+  .side { grid-template-columns: 154px minmax(0,1fr) auto; }
+  .user-bar { margin: 0; max-width: 235px; }
+}

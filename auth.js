@@ -172,6 +172,12 @@
     }
     applyNav();
     ensureViewPermitted();
+    if (window.EB_LIVE && has('api.stock')) EB_LIVE.refresh();
+    if (document.querySelector('#v-pick.on') && has('view.pick') && window.EB_PICKER) {
+      EB_PICKER.render();
+      EB_PICKER.enter();
+      if (window.EB_AI) EB_AI.mount();
+    }
   }
 
   /* 登录后当前停留的视图可能没授权（HTML 默认停在总览），

@@ -101,7 +101,7 @@
   /* 无实时行情时的兜底：直接用锚点（蛋卷最新 PE + 对应收盘价） */
   function buildFallbackPoints() {
     if (!ANCHOR) return null;
-    var month = bjMonth();
+    var month = (ANCHOR.peDate || bjMonth()).slice(0,7);
     var bond = Number(ANCHOR.bond);
     var out = {};
     KEYS.forEach(function (k) {
@@ -119,7 +119,7 @@
 
   function buildLivePoints(quotes) {
     if (!ANCHOR) return null;
-    var month = bjMonth();
+    var month = S.quoteTime ? S.quoteTime.slice(0,7) : bjMonth();
     var bond = Number(ANCHOR.bond);
     var out = {};
     var hit = 0;
@@ -183,7 +183,7 @@
             pct: Number(row.f3) / 100
           };
         }
-        if (row.f124 && Number(row.f124) > 0) stamp = Number(row.f124);
+        if (key && row.f124 && Number(row.f124) > 0) stamp = Math.max(stamp || 0, Number(row.f124));
       });
       if (!Object.keys(out).length) throw new Error('行情解析失败');
       S.stocks = stocks;
@@ -201,6 +201,7 @@
 
   /* ---------------- 刷新 ---------------- */
   function refresh() {
+    if (window.EB_AUTH && !window.EB_AUTH.me()) return Promise.resolve();
     if (S.phase === 'loading') return Promise.resolve();
     S.phase = 'loading';
     emit();
@@ -216,6 +217,7 @@
     }).catch(function (err) {
       S.error = err && err.message ? err.message : '行情获取失败';
       S.phase = 'error';
+      S.quoteTime = null;
       S.points = buildFallbackPoints();
       emit();
     }).then(function () {

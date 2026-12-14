@@ -1356,3 +1356,14 @@ main{width:min(100%,1600px);max-width:1600px;margin:0 auto;padding:28px clamp(18
 .si-concl.up,.si-sum .up,.si-table .up{color:#ff6b81}
 .si-concl.dn,.si-sum .dn,.si-table .dn{color:#00e5a0}
 @media(max-width:760px){.si-concl small{margin-left:0;width:100%}}
+
+/* 选股快照与到期验证 */
+.pk-state-top{align-items:center}
+.pk-mkt{grid-template-columns:repeat(4,minmax(0,1fr));min-width:0;flex:1.8}
+.pk-tempbox{min-width:0}
+.pk-eval{border:1px solid var(--line);border-radius:10px;margin:12px 0;padding:14px;line-height:1.8;font-size:13px;color:var(--ink)}
+.pk-eval .pk-mini{margin-left:8px}
+.pk-eval small{color:var(--ink3);font-size:11px}
+.pk-eval p{margin:7px 0 3px;color:var(--ink2)}
+@media(max-width:980px){.pk-state-top{display:block}.pk-mkt{margin-top:16px}}
+@media(max-width:620px){.pk-mkt{grid-template-columns:repeat(2,minmax(0,1fr))}.pk-grid{grid-template-columns:minmax(0,1fr)}}

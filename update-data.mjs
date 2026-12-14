@@ -214,16 +214,13 @@ async function main() {
     /* 以 PE 可得月份为骨架，逐月补齐收盘价 */
     const months = [...peMap.keys()].filter((m) => m >= START_MONTH && m < currentMonth).sort();
     const rows = [];
-    let lastClose = null;
 
     for (const m of months) {
       const peRec = peMap.get(m);
       const closeRec = closeMap.get(m);
 
-      let close = closeRec ? closeRec.close : null;
-      if (close === null) close = lastClose;
-      if (close === null) continue;
-      lastClose = close;
+      const close = closeRec ? closeRec.close : null;
+      if (!(close > 0)) continue; // 缺失月末价不能拿上月价格冒充
 
       rows.push({
         m,
@@ -331,7 +328,9 @@ async function main() {
     ';\n';
 
   const target = path.join(__dirname, DRY ? 'data.new.js' : 'data.js');
-  fs.writeFileSync(target, js, 'utf8');
+  const tmp = target + '.' + process.pid + '.tmp';
+  fs.writeFileSync(tmp, js, 'utf8');
+  fs.renameSync(tmp, target);
 
   console.log('\n抓取结果：');
   console.log('─'.repeat(78));
