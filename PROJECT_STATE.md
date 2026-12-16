@@ -1,8 +1,21 @@
 # PROJECT_STATE · A股股债利差系统
 
-> 更新：2026-12-14 16:2x
-> 当前档位：单兵档（选股模型 4.0 部署上线）
-> 当前阶段：选股模型 4.0 已本地验证 + 云端覆盖发布 + GitHub 同步，链接不变
+> 更新：2026-12-17 01:4x
+> 当前档位：单兵档（第二轮审查：数据新鲜度 + 安全收口 + 仓库卫生）
+> 当前阶段：已提交并推送 GitHub；本地服务已重启生效
+
+## 第二轮审查（2026-12-17）：数据新鲜度 + 安全收口 + 仓库卫生
+
+用户要求：review 一下利差网站并改进；先查 GitHub 成熟方案借鉴；完成后推送 GitHub。详表见 `REVIEW.md` 末尾「第二轮审查」。
+
+- **数据过期（最重要）**：`data.js` 停在 2026-11-04（月线到 2026-10、10Y 国债 1.621%），实际 12-16 已 1.5018%。
+  运行 `node update-data.mjs` 重生成：沪深300 ERP 5.82%→6.08%、近 10 年分位 69.2%→79.2%，10Y 1.502%（12-16）。
+- **新鲜度可见**：`app.js` 新增 `renderStale()`（`meta.updatedAt` >30 天在 `<main>` 顶部出提示条，`index.html` 加 `#data-stale`、`style.css` 加 `.stale-bar`）；版本号 app.js v30 / style.css v28 / data.js v3。
+- **自动更新**：新增 `.github/workflows/update-data.yml`（工作日 01:40 UTC = 北京 09:40，跑 `update-data.mjs`，仅 data.js 变化才 commit；失败不提交）。参考 `zzq889527/stock-bond-ratio` 的 Actions 定时更新做法。
+- **安全**：`ai_core.py` 删死代码（`save_conf`/`_is_pos_num`，原引用未导入的 `stat`/`math`）；新增 `validate_ai_base()` 防自定义 base_url 盲 SSRF（拒链路本地/元数据主机/带凭据 URL，保留 127.0.0.1 给本机模型），`/api/ai/config` 与 `call_llm` 两处校验；`server.py` 加 `X-Frame-Options: DENY` / `Referrer-Policy: same-origin`，`_internal_error()` 云端隐藏异常原文；删无用变量 `new_role`。
+- **仓库卫生**：`git rm --cached ebgap.db.bak_20261116_210706`（公开仓库里曾跟踪含持仓明细的 DB 备份，文件留本地；历史里仍有，未改写历史）；删 `limitup.js` / `limitup.css`（Phase 3.4 后已无引用）。
+- **验证**：单测 39（+2）、node 8、冒烟 21/21；浏览器实测（副本+临时库 8901）ERP/分位/提示条/400 校验/响应头；本地 launchd 已 kickstart，首页 200、`/api/auth/me` 200、`app.js?v=30` 生效。
+- **参考**：zzq889527/stock-bond-ratio、digoal/hs300_valuation_dca、18510889453/erp-dashboard（详见 REVIEW.md）。
 
 ## 选股模型 4.0 部署上线（2026-12-14 16:2x）
 用户要求：利差网站改动后重新部署上线、推送云端。
