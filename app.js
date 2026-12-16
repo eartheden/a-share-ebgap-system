@@ -1306,7 +1306,27 @@
     return '<span class="ls-dot wait"></span><b>正在获取实时行情…</b>';
   }
 
+  /* ---------------- 静态月线数据新鲜度 ----------------
+     data.js 的月线、PE 与 10Y 国债锚点由 update-data.mjs 生成。
+     超过 30 天未更新时，利差与分位都落在旧锚点上，必须在页面显式提醒，
+     而不是只在控制台或仓库状态里知道。 */
+  var STALE_DAYS = 30;
+  function renderStale() {
+    var box = document.getElementById('data-stale');
+    if (!box) return;
+    var up = (D && D.meta && D.meta.updatedAt) ? new Date(D.meta.updatedAt) : null;
+    if (!up || isNaN(up.getTime())) { box.hidden = true; return; }
+    var days = Math.floor((Date.now() - up.getTime()) / 86400000);
+    if (days < STALE_DAYS) { box.hidden = true; return; }
+    var gen = String(D.meta.updatedAt).slice(0, 10);
+    box.innerHTML = '<b>静态月线数据已 ' + days + ' 天未更新</b>' +
+      '<span>data.js 生成于 ' + gen + '，最新完整月份、PE 与 10Y 国债锚点可能已经滞后；' +
+      '在项目目录运行 <code>node update-data.mjs</code> 后刷新页面即可更新。</span>';
+    box.hidden = false;
+  }
+
   function updateSide() {
+    renderStale();
     var st = liveStatus();
     var badge = document.getElementById('sf-live');
     var bt = document.getElementById('sf-live-t');

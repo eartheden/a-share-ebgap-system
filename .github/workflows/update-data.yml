@@ -1,0 +1,42 @@
+name: Update data.js (月线 + PE/国债锚点)
+
+# 参考 zzq889527/stock-bond-ratio 的做法：CI 定时跑抓数脚本，只有 data.js 真的变化才提交。
+# 数据源与本地 `node update-data.mjs` 完全一致（东财月K + 蛋卷 PE + 中债 10Y）。
+# 抓取失败时工作流直接失败、不提交，保留旧 data.js（与脚本「失败不覆盖」语义一致）。
+on:
+  schedule:
+    - cron: '40 1 * * 1-5'   # 北京时间 09:40（工作日）
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: update-data
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Fetch latest data
+        run: node update-data.mjs
+
+      - name: Commit data.js if changed
+        run: |
+          if git diff --quiet -- data.js; then
+            echo "data.js 无变化，跳过提交"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data.js
+          git commit -m "chore(data): 自动更新月线与锚点 ($(date -u +%Y-%m-%d))"
+          git push

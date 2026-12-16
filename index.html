@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>A股股债利差系统 · Equity Bond Gap Terminal</title>
-<link rel="stylesheet" href="style.css?v=27">
+<link rel="stylesheet" href="style.css?v=28">
 <link rel="stylesheet" href="dragon.css?v=15">
 <link rel="stylesheet" href="paper.css?v=9">
 <link rel="stylesheet" href="kline.css?v=5">
@@ -54,6 +54,9 @@
 </aside>
 
 <main>
+
+<!-- 静态月线数据过期提醒：data.js 的 meta.updatedAt 超过 30 天时由 app.js 显示 -->
+<div id="data-stale" class="stale-bar" role="status" hidden></div>
 
 <!-- ============ 01 总览 ============ -->
 <section class="view on" id="v-overview">
@@ -434,7 +437,7 @@
 <script src="echarts.min.js"></script>
 <script src="kline.js?v=9"></script>
 <script src="auth.js?v=13"></script>
-<script src="data.js?v=2"></script>
+<script src="data.js?v=3"></script>
 <script src="stocks.js?v=4"></script>
 <script src="live.js?v=5"></script>
 <script src="stock.js?v=31"></script>
@@ -444,6 +447,6 @@
 <script src="paper.js?v=14"></script>
 <script src="dragon.js?v=15"></script>
 <script src="ai.js?v=7"></script>
-<script src="app.js?v=29"></script>
+<script src="app.js?v=30"></script>
 </body>
 </html>

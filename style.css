@@ -1367,3 +1367,12 @@ main{width:min(100%,1600px);max-width:1600px;margin:0 auto;padding:28px clamp(18
 .pk-eval p{margin:7px 0 3px;color:var(--ink2)}
 @media(max-width:980px){.pk-state-top{display:block}.pk-mkt{margin-top:16px}}
 @media(max-width:620px){.pk-mkt{grid-template-columns:repeat(2,minmax(0,1fr))}.pk-grid{grid-template-columns:minmax(0,1fr)}}
+
+/* ---------- 静态月线数据过期提醒（app.js renderStale 控制显隐） ---------- */
+.stale-bar{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 10px;margin:0 0 16px;padding:10px 14px;
+  border:1px solid var(--warn);border-left-width:4px;border-radius:10px;background:var(--warnl);
+  color:var(--ink2);font-size:12px;line-height:1.6}
+.stale-bar[hidden]{display:none}
+.stale-bar b{color:var(--warn);font-weight:700;white-space:nowrap}
+.stale-bar code{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:11.5px;color:var(--ink);
+  background:var(--card);border:1px solid var(--line);border-radius:5px;padding:1px 5px}
