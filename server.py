@@ -250,7 +250,7 @@ class Handler(SimpleHTTPRequestHandler):
             except ValueError as e:
                 return self._json({'ok': False, 'error': str(e)}, 400)
             except Exception as e:  # noqa: BLE001
-                return self._json({'ok': False, 'error': '服务器内部错误：%s' % e}, 500)
+                return self._json({'ok': False, 'error': self._internal_error(e)}, 500)
             finally:
                 conn.close()
         # 静态资源白名单放行（登录页要能加载 HTML/JS/CSS）
@@ -381,7 +381,18 @@ class Handler(SimpleHTTPRequestHandler):
         except ValueError as e:
             return self._json({'ok': False, 'error': str(e)}, 400)
         except Exception as e:  # noqa: BLE001
-            return self._json({'ok': False, 'error': '服务器内部错误：%s' % e}, 500)
+            return self._json({'ok': False, 'error': self._internal_error(e)}, 500)
+
+    @staticmethod
+    def _internal_error(e):
+        """500 对外文案：本机保留异常原文便于排查；云端（PORT）只回通用提示，细节只进日志。"""
+        try:
+            sys.stderr.write('[error] %s: %s\n' % (type(e).__name__, e))
+        except Exception:
+            pass
+        if os.environ.get('PORT'):
+            return '服务器内部错误，请稍后再试或查看服务日志'
+        return '服务器内部错误：%s' % e
 
     def _client_ip(self):
         if os.environ.get('PORT'):
@@ -463,7 +474,11 @@ class Handler(SimpleHTTPRequestHandler):
             elif data.get('api_key'):
                 conf['api_key'] = str(data['api_key']).strip()
             conf['provider'] = provider
-            conf['base_url'] = (data.get('base_url') or preset.get('base_url') or '').strip()
+            base_url = (data.get('base_url') or preset.get('base_url') or '').strip()
+            if base_url:
+                # 保存前先校验：非法地址直接 400，不要等到调模型时才失败
+                base_url = validate_ai_base(base_url)
+            conf['base_url'] = base_url
             conf['model'] = (data.get('model') or preset.get('model') or '').strip()
             auth.save_ai_config(conn, uid, conf)
             conn.commit()
@@ -610,7 +625,6 @@ class Handler(SimpleHTTPRequestHandler):
                 return self._json({'ok': False, 'error': '角色不存在'}, 400)
             # 改派前先看：目标当前是否拥有管理权限，改后系统是否还有人能管理
             if auth.has_permission(conn, row, 'api.admin.users'):
-                new_role = conn.execute('SELECT * FROM roles WHERE code=?', (want,)).fetchone()
                 fake = dict(row); fake['role'] = want
                 if (not auth.has_permission(conn, fake, 'api.admin.users') and
                         auth.count_users_with_permission(conn, 'api.admin.users', exclude_id=target) <= 0):
@@ -657,6 +671,9 @@ class Handler(SimpleHTTPRequestHandler):
 
     def end_headers(self):
         self.send_header('X-Content-Type-Options', 'nosniff')
+        # 防点击劫持：本站界面只允许同源页面嵌入（本地服务也怕被外站 iframe 套住点按钮）
+        self.send_header('X-Frame-Options', 'DENY')
+        self.send_header('Referrer-Policy', 'same-origin')
         # 静态资源（html/js/css）禁缓存，避免改版后浏览器拿旧脚本
         if not getattr(self, '_cache_set', False):
             p = self.path.split('?')[0].lower()

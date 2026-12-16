@@ -22,6 +22,7 @@ from market import (dragon_emotion_label, dragon_score, _limit_board,
                     zt_broken_rate, _pool_row)
 from stock_proxy import _kdate, _T_KLINE_KINDS
 from market import dragon_temperature
+from ai_core import validate_ai_base
 
 
 class TestDatabase(unittest.TestCase):
@@ -225,6 +226,26 @@ class TestTemperature(unittest.TestCase):
     def test_cold_stage(self):
         t, s = dragon_temperature(3, 1, 1, 50, -8)
         self.assertEqual(s, '冰点')
+
+
+class TestAiBaseValidate(unittest.TestCase):
+    """自定义模型接口地址校验：云端成员不能把服务端当内网跳板（盲 SSRF）。"""
+
+    def test_accepts_public_and_localhost(self):
+        self.assertEqual(validate_ai_base('https://api.deepseek.com/'), 'https://api.deepseek.com')
+        # 本机自建模型（Ollama 等）走 http + 回环，必须保留
+        self.assertEqual(validate_ai_base('http://127.0.0.1:11434/v1'), 'http://127.0.0.1:11434/v1')
+        self.assertEqual(validate_ai_base('https://dashscope.aliyuncs.com/compatible-mode/v1'),
+                         'https://dashscope.aliyuncs.com/compatible-mode/v1')
+
+    def test_rejects_unsafe(self):
+        for bad in ('', 'ftp://example.com', 'file:///etc/passwd',
+                    'https://user:pw@api.deepseek.com/v1', 'https://169.254.169.254/latest',
+                    'http://[fe80::1]/v1', 'https://metadata.tencentyun.com',
+                    'http://100.100.100.200/latest', 'https://api.internal/v1',
+                    'https:///nohost'):
+            with self.assertRaises(ValueError, msg=bad):
+                validate_ai_base(bad)
 
 
 if __name__ == '__main__':

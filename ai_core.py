@@ -2,21 +2,27 @@
 
 从 server.py 拆出（Phase 3），保持函数签名与行为完全不变。
 """
+import ipaddress
 import json
 import os
-import sys
 import threading
 import time
+import urllib.error
+import urllib.parse
 import urllib.request
 
 import auth
-from store import db_conn
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 CONF = os.path.expanduser('~/.ebgap-ai.json')
 DB = os.path.join(ROOT, 'ebgap.db')
 DEFAULT_PORT = 8899
 MAX_BODY = 512 * 1024
+
+# 云厂商实例元数据地址：成员可自定义 base_url，不许被当成跳板去探测这些地址。
+_METADATA_HOSTS = {'metadata.tencentyun.com', 'metadata.aliyun.com',
+                   'metadata.google.internal', '100.100.100.200'}
+_BLOCKED_HOST_SUFFIXES = ('.internal', '.local', '.localhost')
 
 PROVIDERS = {
     'deepseek': {'base_url': 'https://api.deepseek.com', 'model': 'deepseek-chat', 'label': 'DeepSeek'},
@@ -36,12 +42,36 @@ def load_conf():
         return {}
 
 
-def save_conf(data):
-    tmp = CONF + '.tmp'
-    with open(tmp, 'w', encoding='utf-8') as f:
-        json.dump(data, f, ensure_ascii=False, indent=2)
-    os.chmod(tmp, stat.S_IRUSR | stat.S_IWUSR)
-    os.replace(tmp, CONF)
+def validate_ai_base(url):
+    """校验自定义模型接口地址，返回去掉末尾斜杠的 URL；不合法抛 ValueError。
+
+    本机单用户使用时 base_url 可以指向 localhost 上的 Ollama 等自建服务，
+    但云端部署时任何登录成员都能改它——服务端会带着这份配置去发 POST，
+    不设门槛就等于给成员一个内网探测器（盲 SSRF）。这里只拦最危险的目标：
+      · 非 http/https、缺主机名、带用户名密码（凭据会被写进 URL / 错误信息）；
+      · 链路本地地址（169.254.0.0/16、fe80::/10）与云元数据主机/地址。
+    回环与内网段（127.0.0.1、192.168.x.x）保留，避免打断本机自建模型的用法。
+    """
+    text = str(url or '').strip()
+    if not text:
+        raise ValueError('未配置 base_url')
+    parts = urllib.parse.urlsplit(text)
+    if parts.scheme not in ('http', 'https'):
+        raise ValueError('base_url 只支持 http/https 协议')
+    if parts.username or parts.password:
+        raise ValueError('base_url 不能包含用户名或密码')
+    host = (parts.hostname or '').lower()
+    if not host:
+        raise ValueError('base_url 缺少主机名')
+    if host in _METADATA_HOSTS or host.endswith(_BLOCKED_HOST_SUFFIXES):
+        raise ValueError('base_url 不允许指向内网元数据/保留域名：%s' % host)
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        ip = None
+    if ip is not None and (ip.is_link_local or ip.is_multicast or ip.is_unspecified):
+        raise ValueError('base_url 不允许指向链路本地/组播地址：%s' % host)
+    return text.rstrip('/')
 
 
 def masked(key):
@@ -178,11 +208,11 @@ def build_user_prompt(payload):
 def call_llm(conf, payload):
     provider = conf.get('provider') or 'deepseek'
     preset = PROVIDERS.get(provider, {})
-    base = (conf.get('base_url') or preset.get('base_url') or '').rstrip('/')
+    base = validate_ai_base(conf.get('base_url') or preset.get('base_url') or '')
     model = conf.get('model') or preset.get('model')
     key = conf.get('api_key') or os.environ.get('EBGAP_API_KEY', '')
-    if not base or not model:
-        raise ValueError('未配置 base_url 或 model')
+    if not model:
+        raise ValueError('未配置 model')
     if not key:
         raise ValueError('未配置 API Key')
 
@@ -233,10 +263,6 @@ def call_llm(conf, payload):
         raise ValueError('模型没有返回合法 JSON，请重试')
     usage = data.get('usage') or {}
     return {'result': parsed, 'usage': usage, 'model': data.get('model') or model}
-
-
-def _is_pos_num(v):
-    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v > 0
 
 
 _auth_rate_lock = threading.Lock()
