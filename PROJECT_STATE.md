@@ -15,6 +15,7 @@
 - **安全**：`ai_core.py` 删死代码（`save_conf`/`_is_pos_num`，原引用未导入的 `stat`/`math`）；新增 `validate_ai_base()` 防自定义 base_url 盲 SSRF（拒链路本地/元数据主机/带凭据 URL，保留 127.0.0.1 给本机模型），`/api/ai/config` 与 `call_llm` 两处校验；`server.py` 加 `X-Frame-Options: DENY` / `Referrer-Policy: same-origin`，`_internal_error()` 云端隐藏异常原文；删无用变量 `new_role`。
 - **仓库卫生**：`git rm --cached ebgap.db.bak_20261116_210706`（公开仓库里曾跟踪含持仓明细的 DB 备份，文件留本地；历史里仍有，未改写历史）；删 `limitup.js` / `limitup.css`（Phase 3.4 后已无引用）。
 - **验证**：单测 39（+2）、node 8、冒烟 21/21；浏览器实测（副本+临时库 8901）ERP/分位/提示条/400 校验/响应头；本地 launchd 已 kickstart，首页 200、`/api/auth/me` 200、`app.js?v=30` 生效。
+- **工作流实测**：`workflow_dispatch` 成功（run 49861746195），runner 抓到 10Y 1.5018%/估值 12-15 并自动提交 `d6057ea`（仅 updatedAt 变化）；本地已 pull 到 `d6057ea`，与 origin/main 同步。
 - **参考**：zzq889527/stock-bond-ratio、digoal/hs300_valuation_dca、18510889453/erp-dashboard（详见 REVIEW.md）。
 
 ## 选股模型 4.0 部署上线（2026-12-14 16:2x）

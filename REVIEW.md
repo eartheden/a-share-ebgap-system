@@ -98,7 +98,7 @@ launchctl kickstart -k "gui/$(id -u)/com.ebgap.server"
 - `python3 tests/smoke_api.py`：**21/21 通过**（临时库、随机端口；含网络行情接口）。
 - 浏览器实测（项目副本 + 临时库、端口 8901）：刷新后总览显示 ERP 6.08%、分位 79.2%、10Y 1.502%（12-16）；把 `updatedAt` 改回旧值后顶部提示条出现（「已 42 天未更新」）、改回新值即隐藏；`/api/ai/config` 提交 `https://169.254.169.254/v1` 返回 400 `base_url 不允许指向链路本地/组播地址`，提交 `https://api.deepseek.com/` 保存成功；响应头含 `X-Frame-Options: DENY`、`Referrer-Policy: same-origin`。
 - 本地 launchd 服务已 `kickstart` 重启：首页 200，`/api/auth/me` 200，线上引用的 `app.js?v=30`、`style.css?v=28` 与 `data-stale` 已生效。
-- 自动更新工作流已推送；首次手动触发结果见本次提交后的 Actions 记录（抓取失败只会让该 workflow 变红，不影响站点）。
+- 自动更新工作流已推送并手动触发实测：`gh run 49861746195` 成功，runner 上抓到 10Y 1.5018%（12-16）、估值日期 12-15，并自动提交 `d6057ea`（仅 `updatedAt`/生成时间变化，数值与本地一致）。`updatedAt` 每日随抓取刷新，同时充当「数据仍在自动更新」的心跳，因此页面过期提示只在自动更新中断 30 天后才会出现。
 
 ## 未覆盖 / 遗留
 
