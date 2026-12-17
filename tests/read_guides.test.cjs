@@ -34,9 +34,9 @@ test('解读统一由 readGuide 渲染，含含义段与结论段', () => {
 
 test('解读样式与版本号已同步', () => {
   const css = fs.readFileSync(path.join(root, 'style.css'), 'utf8');
-  for (const cls of ['.read-guide', '.rg-grid', '.rg-item', '.rg-k', '.rg-m', '.rg-c', '.rg-tag']) {
+  for (const cls of ['.read-guide', '.rg-grid', '.rg-item', '.rg-k', '.rg-m', '.rg-c', '.rg-tag', '.rg-v']) {
     assert.ok(css.includes(cls), 'style.css 缺少 ' + cls);
   }
-  assert.match(html, /style\.css\?v=30/);
-  assert.match(html, /app\.js\?v=32/);
+  assert.match(html, /style\.css\?v=31/);
+  assert.match(html, /app\.js\?v=33/);
 });

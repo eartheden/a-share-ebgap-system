@@ -115,11 +115,11 @@
      不写死，切指数 / 切窗口 / 切债券口径 / 实时刷新后文字跟着变。 */
   function readGuide(items) {
     var h = '<div class="read-guide"><div class="rg-title">读数解读' +
-      '<span>图上每个数字是什么意思 · 能推出什么结论</span></div><div class="rg-grid">';
+      '<span>图上每个数字是什么意思 · 直接告诉你适不适合买</span></div><div class="rg-grid">';
     items.forEach(function (it) {
       h += '<div class="rg-item"><div class="rg-k">' + it.k + '</div>' +
         '<div class="rg-m">' + it.m + '</div>' +
-        (it.c ? '<div class="rg-c"><em class="rg-tag">结论</em>' + it.c + '</div>' : '') + '</div>';
+        (it.c ? '<div class="rg-c"><em class="rg-tag">结论</em>' + (it.v ? '<em class="rg-v ' + it.v.k + '">' + it.v.v + '</em>' : '') + it.c + '</div>' : '') + '</div>';
     });
     return h + '</div></div>';
   }
@@ -130,6 +130,20 @@
   function pctWord(p) {
     return p >= 80 ? '高分位（便宜）区' : p >= 60 ? '偏高区' : p >= 40 ? '中性区' : p >= 20 ? '偏低区' : '低分位（贵）区';
   }
+  /* 一句话结论：当前适不适合买入。
+     yes=适合（分位达买入线且盈利端确认） / wait=暂不适合（分位达标但盈利端未确认）
+     no=不适合（未到买入线、偏贵或该指数不适用） */
+  function buyVerdict(key, pv, asmt) {
+    var buy = S.thr.buy, sell = S.thr.sell;
+    if (key === 'zz1000' || key === 'cyb') return { k: 'no', v: '不适合买入', w: '该指数不按 ERP 择时' };
+    if (pv >= buy) {
+      if (asmt && asmt.eligible) return { k: 'yes', v: '适合买入', w: '分位达标 + 盈利端确认，可分批' };
+      return { k: 'wait', v: '暂不适合买入', w: '分位达标，但盈利端未确认' };
+    }
+    if (pv < sell) return { k: 'no', v: '不适合买入', w: '偏贵，宜降仓' };
+    return { k: 'no', v: '不适合买入', w: '还差 ' + f2(buy - pv, 1) + ' pp 到买入线' };
+  }
+  function pill(k, v) { return { k: k, v: v }; }
   function sgnTxt(v, n) { return (v >= 0 ? '+' : '') + f2(v, n) + ' pp'; }
 
   /* ---------------- 建仓判断：分位双确认 + 利率归因 ---------------- */
@@ -242,6 +256,7 @@
   function renderOverview() {
     var c = cur(S.idx), e = curErp(S.idx);
     var p = curPct(S.idx, 120), sg = signal(p);
+    var hv = buyVerdict(S.idx, p, entryAssessment(S.idx, 120));
     var stamp = document.getElementById('hero-stamp');
     if (stamp) stamp.innerHTML = liveStampHtml();
     document.querySelector('.hero-lab').textContent = NAMES[S.idx] + ' 股权风险溢价 ERP';
@@ -264,22 +279,26 @@
         k: 'ERP <b>' + f2(e) + '%</b>',
         m: '= 盈利收益率 <b>' + f2(c.ey) + '%</b>（= 100 ÷ PE ' + f2(c.pe) + ' 倍）− 10 年期国债 <b>' + f2(c.bond, 3) + '%</b>。' +
           '含义：买股票比买国债多拿到的「额外补偿」，数值越高，股票相对债券越便宜。',
+        v: hv,
         c: '较 10 年均值 ' + (e >= m10 ? '高 ' : '低 ') + f2(Math.abs(e - m10)) + ' pp → ' + pctWord(p)
       },
       {
         k: '近 10 年分位 <b>' + pctTxt(p) + '</b>',
         m: '把过去 120 个月的 ERP 从小到大排队，当前值排在什么位置：' + f2(p, 1) +
           '% 表示比近 10 年中 ' + f2(p, 1) + '% 的月份都高（更便宜）。分位只看位置，不看绝对值。',
-        c: '分位 ' + pctTxt(p) + ' → <b>' + sg.t + '</b>'
+        v: hv,
+        c: hv.w + '（分位 ' + pctTxt(p) + '）'
       },
       {
         k: '信号 <b>' + sg.t + '</b>',
         m: '由分位按阈值翻译成动作参考：≥' + S.thr.buy + ' 高分位、<' + S.thr.sell + ' 偏贵；只是相对估值提示，不是短线涨跌预测。',
-        c: '<b>' + sg.t + '</b> · 仅估值观察信号，不等于立刻买。'
+        v: hv,
+        c: '信号「' + sg.t + '」'
       },
       {
         k: 'PE(TTM) <b>' + f2(c.pe) + ' 倍</b> · 股息率 <b>' + f2(c.dy) + '%</b>',
         m: 'PE(TTM) = 指数总市值 ÷ 过去 12 个月盈利之和，越低说明为每 1 元盈利付的价格越便宜；股息率 = 近 12 个月现金分红 ÷ 市值，越高现金回报越厚。',
+        v: hv,
         c: 'PE ' + f2(c.pe) + ' 倍 → 盈利收益率 ' + f2(c.ey) + '%'
       }
     ]);
@@ -410,21 +429,25 @@
     }, true);
 
     var sPct = pct(se, lastV), sOpen = se[0];
+    var sv = buyVerdict(S.idx, sPct, entryAssessment(S.idx, 36));
     setGuide('spark-read', [
       {
         k: '当前 <b>' + f2(lastV) + '%</b>（曲线最右端）',
         m: '按最新点位和 PE 算出的 ERP；蓝色虚线是近 36 个月均值 ' + f2(sMean) + '%，虚线本身不是买卖线。',
+        v: sv,
         c: '较 36 月均值 ' + (lastV >= sMean ? '高 ' : '低 ') + f2(Math.abs(lastV - sMean)) + ' pp · 3 年分位 ' + f2(sPct, 1) + '%'
       },
       {
         k: '36 月均值 <b>' + f2(sMean) + '%</b>',
         m: '近 3 年利差的中枢。均值上移可能是盈利变便宜，也可能只是利率中枢下移，要结合归因看。',
+        v: sv,
         c: '近 3 年' + (lastV > sOpen + 0.15 ? '抬升 ' + f2(lastV - sOpen) + ' pp → 变便宜' :
           lastV < sOpen - 0.15 ? '下移 ' + f2(sOpen - lastV) + ' pp → 变贵' : '走平 ' + sgnTxt(lastV - sOpen))
       },
       {
         k: '区间 <b>' + f2(sMin) + '% ~ ' + f2(sMax) + '%</b>',
         m: '近 36 个月出现过的最低 / 最高利差，是这段时间的波动上下沿，不是预测边界。',
+        v: sv,
         c: '距上沿 ' + f2(sMax - lastV) + ' pp · 距下沿 ' + f2(lastV - sMin) + ' pp' +
           (sMax - lastV < 0.1 ? ' → 近 3 年最便宜' : '')
       }
@@ -462,27 +485,33 @@
       }]
     }, true);
 
-    var rk = KEYS.map(function (k) { return { name: NAMES[k], v: curPct(k, 120), erp: curErp(k), sg: signal(curPct(k, 120)) }; })
+    var rk = KEYS.map(function (k) { return { key: k, name: NAMES[k], v: curPct(k, 120), erp: curErp(k), sg: signal(curPct(k, 120)) }; })
       .sort(function (a, b) { return a.v - b.v; });
     var rkTop = rk[rk.length - 1], rkBot = rk[0];
     var nBuy = rk.filter(function (x) { return x.sg.c === 'buy'; }).length;
     var nSell = rk.filter(function (x) { return x.sg.c === 'sell'; }).length;
+    var rkV = buyVerdict(rkTop.key, rkTop.v, entryAssessment(rkTop.key, 120));
+    var rkTopV = (rkTop.key === 'zz1000' || rkTop.key === 'cyb') ? pill('mid', '不按 ERP 择时') : rkV;
+    var rkAllV = nBuy >= 3 ? pill('mid', '整体偏便宜') : nBuy === 0 ? pill('no', '整体不适合买') : pill('mid', '分化');
     setGuide('rank-read', [
       {
         k: '每根横条的数值 = 该指数分位（' + rkTop.name + ' ' + f2(rkTop.v, 1) + '%，' + rkBot.name + ' ' + f2(rkBot.v, 1) + '%）',
         m: '分位 = 该指数当前 ERP 在它自己近 10 年 120 个月里的位置；横条越长，相对自身历史越便宜。红/黄/绿颜色按信号阈值上色：≥' + S.thr.buy + ' 分位为红（高分位观察区），<' + S.thr.sell + ' 为绿（偏贵），之间为黄。',
+        v: rkAllV,
         c: '高分位 ' + nBuy + ' 个 · 偏贵 ' + nSell + ' 个 · 居中 ' + (5 - nBuy - nSell) + ' 个' +
           (nBuy >= 3 ? ' → 整体偏便宜' : nBuy === 0 ? ' → 整体不便宜' : ' → 分化，逐个看')
       },
       {
         k: '最高 <b>' + rkTop.name + ' ' + f2(rkTop.v, 1) + '%</b>（ERP ' + f2(rkTop.erp) + '%） · 最低 <b>' + rkBot.name + ' ' + f2(rkBot.v, 1) + '%</b>（ERP ' + f2(rkBot.erp) + '%）',
         m: '同一时点、同一条 10Y 国债，用同一套公式算出的 ERP，但各自放回自己的历史排队后，位置可以差很多。',
-        c: '最便宜：' + rkTop.name + '（' + rkTop.sg.t + '）· 最贵：' + rkBot.name + '（' + rkBot.sg.t + '）'
+        v: rkTopV,
+        c: '最便宜 ' + rkTop.name + '（' + rkTop.sg.t + '）· 最贵 ' + rkBot.name + '（' + rkBot.sg.t + '）'
       },
       {
         k: '怎么正确比较这 5 个指数',
         m: '横轴 0–100 的分位刻度对每个指数含义相同（都是「比自身历史多少比例的月份便宜」），但 ERP 绝对值刻度不可横比：创业板、中证1000 盈利波动大，历史 ERP 区间更宽。',
-        c: '只比分位，不比 ERP 绝对值；中证1000 / 创业板不单独用 ERP 择时。'
+        v: pill('mid', '只看分位'),
+        c: '跨指数不比 ERP 绝对值；中证1000 / 创业板不单独用 ERP 择时。'
       }
     ]);
   }
@@ -633,6 +662,7 @@
     else if (idxChg < 0 && erpChg >= 0) combo = '杀估值 → 盈利更稳，股票变便宜';
     else combo = '盈利下滑快于股价 → 便宜未必安全';
 
+    var cv = buyVerdict(S.idx, ppNow, entryAssessment(S.idx, S.win));
     setGuide('curve-read', [
       {
         k: '当前 ERP <b>' + f2(eNow) + '%</b>（右端圆点）',
@@ -640,16 +670,19 @@
           ? '当前是「利率中性化」口径：10Y 国债固定为全样本均值 ' + f2(BOND_MEAN) + '%，剔除后来利率下行对利差的抬升；对应实际口径 ERP 为 ' + f2(oLast.erp) + '%。'
           : '蓝线是实际口径 ERP = 盈利收益率 ' + f2(oLast.ey) + '% − 10 年国债 ' + f2(oLast.bond, 3) + '%。数值越高，股票相对债券越便宜。') +
           ' 蓝线右端越向上，风险补偿越厚。',
-        c: '分位 <b>' + f2(ppNow, 1) + '%</b> · 较均值 ' + (eNow >= m ? '+' : '−') + f2(Math.abs(eNow - m)) + ' pp → <b>' + sgNow.t + '</b>'
+        v: cv,
+        c: cv.w + ' · 分位 ' + f2(ppNow, 1) + '% · 较均值 ' + (eNow >= m ? '+' : '−') + f2(Math.abs(eNow - m)) + ' pp'
       },
       {
         k: '均值线 <b>' + f2(m) + '%</b>（灰虚线）',
         m: winLabel + '内所有月份 ERP 的平均值，也就是这段时间的「历史中枢」。它只描述过去，不是公允价值，也不保证会回归。',
+        v: cv,
         c: (eNow >= m ? '高于中枢 ' : '低于中枢 ') + f2(Math.abs(eNow - m)) + ' pp → 比窗口典型水平' + (eNow >= m ? '便宜' : '贵')
       },
       {
         k: '标准差 σ <b>' + f2(d) + '</b> · 区间 <b>' + f2(m - d) + '% ~ ' + f2(m + d) + '%</b>',
         m: 'σ 是 ERP 在窗口内的典型波动幅度：约 2/3 的月份落在「均值 ±1σ」之间。±1σ 是「算不算异常」的经验边界，不是买卖线。',
+        v: cv,
         c: (eNow > m + d ? '高于 +1σ（+' + f2((eNow - m) / d) + 'σ）→ 偏极端，便宜'
           : eNow < m - d ? '低于 −1σ（−' + f2((m - eNow) / d) + 'σ）→ 偏极端，贵'
             : '±1σ 内（' + (eNow >= m ? '+' : '−') + f2(Math.abs(eNow - m) / d) + 'σ）→ 正常波动')
@@ -657,6 +690,7 @@
       {
         k: '80 分位线 <b>' + f2(p80) + '%</b>（绿线）',
         m: '窗口内只有 20% 的月份 ERP 高过这条线；同时它也是建仓判断页默认的「ERP 买入线」（80 分位，可在建仓提示页调整）。',
+        v: cv,
         c: (ppNow >= 80 ? '已站上买入线（+' + f2(Math.max(0, eNow - p80)) + ' pp）→ 高分位观察区'
           : (p80 - eNow < 0.005 ? '临界未站上（差 <0.01 pp）'
             : '距买入线还差 <b>' + f2(p80 - eNow) + ' pp</b> → 未触发'))
@@ -664,6 +698,7 @@
       {
         k: '20 分位线 <b>' + f2(p20) + '%</b>（红线）',
         m: '窗口内只有 20% 的月份 ERP 低于这条线，代表偏贵的一侧（比默认的 40 分位卖出线更极端）。',
+        v: cv,
         c: (ppNow <= 20 ? '已跌破 20 分位线 → 最贵 20% 时段'
           : ppNow < 40 ? '低于 40 分位卖出线 → 偏贵，宜降仓' : '高于 40 分位卖出线 → 未到偏贵区')
       },
@@ -671,11 +706,13 @@
         k: '指数点位 <b>' + f2(oLast.close, 0) + '</b>（灰线 · 右轴）',
         m: '同一时间的指数收盘点数，只为对照用，不参与 ERP 计算。窗口内：点位 ' + f2(oFirst.close, 0) + ' → ' + f2(oLast.close, 0) +
           '（' + (idxChg >= 0 ? '+' : '') + f2(idxChg, 1) + '%），ERP ' + f2(ea[0]) + '% → ' + f2(eNow) + '%（' + sgnTxt(erpChg) + '）。',
+        v: cv,
         c: combo + (S.showIdx ? '' : '（未叠加点位）')
       },
       {
         k: '换窗口 / 换口径会改变什么',
         m: '均值、σ、分位都只在所选窗口内有意义：窗口越短，越容易被最近一轮行情带偏。切「利率中性化」后，ERP = 盈利收益率 − 全样本国债均值 ' + f2(BOND_MEAN) + '%，可与高利率年代比较。',
+        v: cv,
         c: '当前：' + winLabel + ' · ' + (S.bondMode === 'neutral' ? '利率中性化' : '实际利率') + ' → 以 10 年窗口为主'
       }
     ]);
@@ -689,22 +726,26 @@
       {
         k: '蓝带顶边 = 盈利收益率 <b>' + f2(eyNow) + '%</b>',
         m: '= 1 ÷ PE(TTM) ' + f2(oLast.pe) + ' 倍。含义：每 100 元市值背后每年对应 ' + f2(eyNow) + ' 元盈利；数值越高，股票越便宜。',
+        v: cv,
         c: '较均值 ' + (eyNow >= eyM ? '+' : '−') + f2(Math.abs(eyNow - eyM)) + ' pp → 盈利端' + (eyNow >= eyM ? '加分' : '拖后腿')
       },
       {
         k: '红带高度 = 10 年国债 <b>' + f2(bondNow, 3) + '%</b>',
         m: '无风险利率，是持有股票的「机会成本」：它越低，股票的盈利收益率相对越有吸引力。',
+        v: cv,
         c: (bondNow <= bondM ? '低于均值 ' + f2(bondM - bondNow) + ' pp → 低利率贡献约 +' + f2(bondM - bondNow) + ' pp'
           : '高于均值 ' + f2(bondNow - bondM) + ' pp → 利率在压低利差')
       },
       {
         k: '蓝带高度 = ERP <b>' + f2(erpRealNow) + '%</b>',
         m: '= 盈利收益率 − 10 年国债，即两条带子的高度差，就是「股债利差」。',
+        v: cv,
         c: '较均值 ' + (erpRealNow >= erpM ? '+' : '−') + f2(Math.abs(erpRealNow - erpM)) + ' pp → 蓝带' + (erpRealNow >= erpM ? '更厚' : '更薄')
       },
       {
         k: '总高度 = 盈利收益率 <b>' + f2(eyNow) + '%</b>',
         m: '红带 + 蓝带 = 盈利收益率（1/PE）：可以理解为「国债收益 + 风险补偿」两部分之和。',
+        v: cv,
         c: '无风险 ' + f2(bondNow / eyNow * 100, 0) + '% · 风险补偿 ' + f2(erpRealNow / eyNow * 100, 0) + '% → ' +
           (bondNow / eyNow > 0.25 ? '对利率敏感' : '风险溢价为主')
       }
@@ -805,30 +846,36 @@
     var belowN = Math.round(p / 100 * arrW.length);
     var asmt = entryAssessment(S.idx, S.win);
     var winTxt = S.win > 0 ? '近 ' + (S.win / 12) + ' 年' : '全样本';
+    var ssV = buyVerdict(S.idx, p, asmt);
     setGuide('sig-read', [
       {
         k: '当前分位 <b>' + f2(p, 1) + '%</b>（刻度尺黑标）',
         m: '在「' + winTxt + ' ' + arrW.length + ' 个月」里，有 ' + belowN + ' 个月份的 ERP 比现在低。分位 90% = 比这段历史 90% 的时间都便宜；它是位置，不是涨幅预测。',
-        c: '<b>' + sg.t + '</b> · ' + (p >= b ? '可评估分批' : p < s ? '宜降权益仓位' : '中间区，观望')
+        v: ssV,
+        c: '分位 ' + f2(p, 1) + '% → ' + sg.t + (p >= b ? '（已到买入线）' : p < s ? '（已破卖出线）' : '（未到买入线）')
       },
       {
         k: '当前 ERP <b>' + f2(curErp(S.idx)) + '%</b>（= 盈利收益率 ' + f2(o.ey) + '% − 10Y ' + f2(o.bond, 3) + '%）',
         m: '分位 50% 对应窗口均值 ' + f2(mW) + '%，这是同一窗口内的「中位水平」参考。',
+        v: ssV,
         c: '较窗口均值 ' + (curErp(S.idx) >= mW ? '+' : '−') + f2(Math.abs(curErp(S.idx) - mW)) + ' pp → ' + (curErp(S.idx) >= mW ? '偏便宜' : '偏贵')
       },
       {
         k: '买入阈值 <b>' + b + ' 分位</b>',
         m: '分位 ≥ ' + b + '% 才进入「低估 · 可评估加仓」区（「严入」）；默认 ' + S.thr.buy + ' 是经验线，不是回测最优，可在下方滑块调整。',
+        v: ssV,
         c: (p >= b ? '已触发（+' + f2(p - b, 1) + ' pp）→ 可评估分批' : '未触发 · 还差 <b>' + f2(b - p, 1) + ' pp</b>')
       },
       {
         k: '卖出阈值 <b>' + s + ' 分位</b>',
         m: '分位 < ' + s + '% 表示股票相对债券的吸引力明显转弱（「宽出」），提示降低权益仓位、增配固收。',
+        v: ssV,
         c: (p < s ? '已触发（低 ' + f2(s - p, 1) + ' pp）→ 偏贵，宜降仓' : '未触发 · 高出 ' + f2(p - s, 1) + ' pp')
       },
       {
         k: '盈利端二次确认 <b>' + S.thr.ey + ' 分位</b>（当前盈利收益率分位 ' + f2(asmt.pEy, 1) + '%）',
         m: '不只要求利差高，还要求盈利收益率（1/PE）自身处在自身历史的 ≥ ' + S.thr.ey + ' 分位，用来排除「只因利率低才显得利差高」的分母幻觉。',
+        v: ssV,
         c: '盈利端 ' + (asmt.pEy >= S.thr.ey ? '✓' : '✗') + ' · 利率贡献 ' + f2(Math.max(0, asmt.rateShare), 0) + '% → <b>' + asmt.label + '</b>'
       }
     ]);
@@ -916,27 +963,32 @@
 
     var cashPct = 100 - eq - bondPct;
     var rawEq = r.base + r.slope * (p - 50);
+    var aV = buyVerdict(S.idx, p, entryAssessment(S.idx, S.win));
     setGuide('alloc-read', [
       {
         k: '当前分位 <b>' + f2(p, 1) + '%</b> → 建议权益仓位 <b>' + f2(eq, 0) + '%</b>',
         m: '公式：基准 ' + r.base + '% + 斜率 ' + r.slope + ' × (分位 − 50) = ' + r.base + ' + ' + r.slope + ' × ' + f2(p - 50, 1) +
           ' = ' + f2(rawEq, 1) + '%，再裁剪到 0–100%。含义：分位越高（越便宜），允许拿的权益仓位越高。',
+        v: aV,
         c: '权益 ' + f2(eq, 0) + '% · 债券 ' + f2(bondPct, 0) + '% · 现金 ' + f2(cashPct, 0) + '%'
       },
       {
         k: '刻度的三个代表点：分位 20 / 50 / 80',
         m: r.name + '的斜率为 ' + r.slope + '：分位每变动 10 个点，权益仓位变动 ' + f2(r.slope * 10, 0) + ' pp。斜率越陡，越敢在便宜时重仓、贵时轻仓。',
+        v: aV,
         c: '分位 20/50/80 → ' + f2(allocOf(20, S.risk), 0) + '% / ' + f2(allocOf(50, S.risk), 0) + '% / ' + f2(allocOf(80, S.risk), 0) + '%（' + r.name + '）'
       },
       {
         k: '距买入阈值 <b>' + (p >= S.thr.buy ? '已触发' : f2(S.thr.buy - p, 1) + ' pp') + '</b> · 距卖出阈值 <b>' + (p < S.thr.sell ? '已触发' : f2(p - S.thr.sell, 1) + ' pp') + '</b>',
         m: '把当前分位与建仓提示页设定的阈值（买入 ' + S.thr.buy + ' 分位、卖出 ' + S.thr.sell + ' 分位）直接相减，单位是「分位百分点」。',
+        v: aV,
         c: '买入线' + (p >= S.thr.buy ? '已触发（+' + f2(p - S.thr.buy, 1) + ' pp）' : '还差 ' + f2(S.thr.buy - p, 1) + ' pp') +
           ' · 卖出线' + (p < S.thr.sell ? '已触发（−' + f2(S.thr.sell - p, 1) + ' pp）' : '还有 ' + f2(p - S.thr.sell, 1) + ' pp')
       },
       {
         k: '仓位刻度尺这张图怎么看',
         m: '横轴是分位（0–100），纵轴是对应的建议权益仓位（0–100%）；蓝线是换算关系，红虚线标出当前分位，蓝点 = 当前建议仓位。',
+        v: aV,
         c: '当前分位 ' + f2(p, 1) + '% → 仓位 ' + f2(eq, 0) + '%'
       }
     ]);
@@ -1027,22 +1079,26 @@
       {
         k: '每根柱的高度 = 未来 12 个月平均收益（' + aLo.name + ' ' + btTxt(aLo) + '；' + aHi.name + ' ' + btTxt(aHi) + '）',
         m: '把历史上每个月底按当天的利差分位分进 5 档，再看其后 12 个月指数涨跌幅的平均值。红柱 = 平均上涨，绿柱 = 平均下跌；柱顶数字就是该档平均收益（%）。',
+        v: pill(dirOk ? 'mid' : 'no', dirOk ? '方向符合' : '方向不符'),
         c: dirOk ? '高分位 ' + (aHi.avg >= 0 ? '+' : '') + f2(aHi.avg, 1) + '% vs 低分位 ' + (aLo.avg >= 0 ? '+' : '') + f2(aLo.avg, 1) + '% → 方向符合'
           : '高低分位收益无优势 → 分位≠收益保证'
       },
       {
         k: '胜率（下方表格最后一列）',
         m: '该档所有样本月份中，未来 12 个月收益为正的占比；胜率 60% = 10 次里约 6 次上涨，另外 4 次仍下跌。',
+        v: pill('mid', '不是保证'),
         c: '最低胜率 ' + f2(worstWin, 0) + '% → 不是每次都涨'
       },
       {
         k: '样本月数 <b>' + out.length + '</b>（柱状图各档 n 之和）',
         m: '每月一个样本，滚动窗口高度重叠，相邻月份观察的是同一段行情；样本越少、某档 n 越小的柱子（如只有几个月）越不可靠。',
+        v: pill('mid', '样本有限'),
         c: out.length < 60 ? '仅 ' + out.length + ' 个月 → 只作粗略方向参考' : out.length + ' 个月高度重叠 → 只作方向参考'
       },
       {
         k: '表里的「读数」列',
         m: '对每档收益方向是否符合预期的逐行判断：低分位档应为负、高分位档应为正，中间档只看正负。',
+        v: pill('mid', '不改规则'),
         c: '只描述历史，不改规则：仓位仍由分位刻度尺决定。'
       }
     ]);
@@ -1171,10 +1227,12 @@
     }, true);
 
     var ceH = erpOf(s[s.length - 1]), cpH = pct(erps, ceH);
+    var hvH = buyVerdict(key, cpH, entryAssessment(key, 0));
     setGuide('histcurve-read', [
       {
         k: '均值 <b>' + f2(m) + '%</b> · ±1σ <b>' + f2(m - d) + '% ~ ' + f2(m + d) + '%</b>（σ = ' + f2(d) + '）',
         m: '全样本 ' + s.length + ' 个月（自 ' + ((D.meta && D.meta.startMonth) || s[0].d) + ' 起）的 ERP 均值与波动带；约 2/3 的月份落在 ±1σ 之内。样本只有约 10 年，不含 2008、2014 之前的完整历史。',
+        v: hvH,
         c: '较均值 ' + (ceH >= m ? '+' : '−') + f2(Math.abs(ceH - m)) + ' pp · ' +
           (ceH > m + d ? '高于 +1σ（+' + f2((ceH - m) / d) + 'σ）→ 偏极端'
             : ceH < m - d ? '低于 −1σ（−' + f2((m - ceH) / d) + 'σ）→ 偏极端'
@@ -1183,17 +1241,19 @@
       {
         k: '80 分位 <b>' + f2(p80) + '%</b> · 20 分位 <b>' + f2(p20) + '%</b>',
         m: '全样本里仅 20% 的月份高过 80 分位（便宜侧边界）、仅 20% 的月份低于 20 分位（偏贵侧边界）；两条线与样本均值的距离不对称，说明 ERP 分布并非对称钟形。',
-        c: '全样本分位 <b>' + f2(cpH, 1) + '%</b> → ' +
-          (cpH >= 80 ? '最便宜的 ' + f2(100 - cpH, 1) + '% 时段' : cpH <= 20 ? '最贵的 ' + f2(cpH, 1) + '% 时段' : '中间区间')
+        v: hvH,
+        c: hvH.w + ' · 全样本分位 ' + f2(cpH, 1) + '%'
       },
       {
         k: '图上六个图钉（2014-06、2015-06、2018-12、2020-03、2021-02、2024-02）',
         m: '六个历史极值时点的 ERP 标注。其中 2014-06 与 2015-06 早于本站序列起点（2016-11），用的是公开资料快照，不参与这条曲线与分位计算。',
+        v: pill('mid', '仅作对照'),
         c: '极值 ≠ 立刻反转，信号可能提前或滞后数月。'
       },
       {
         k: '这条全景图和「曲线」页有什么不同',
         m: '这里固定用全样本（不切窗口）、不叠加指数点位，只用来看历史极值位置；日常判断当天贵便宜仍以「利差曲线」页所选窗口的分位为准。',
+        v: hvH,
         c: '全样本口径看是否极端；日常判断用「利差曲线」页。'
       }
     ]);
@@ -1292,24 +1352,28 @@
       {
         k: '四组柱子 = 3 / 6 / 12 / 24 个月平均收益（' + NAMES[key] + '）',
         m: '横轴按利差分位分 5 档，每档 4 根柱是其后 3、6、12、24 个月的指数平均涨跌幅（%），颜色越深期限越长。柱子在 0 轴上＝涨，轴下＝跌。',
+        v: pill('mid', '历史统计'),
         c: '最高档（' + hHi.name + '）' + hSlot(hHi, 'r3') + ' / ' + hSlot(hHi, 'r6') + ' / ' + hSlot(hHi, 'r12') + ' / ' + hSlot(hHi, 'r24') +
           ' · 最低档（' + hLo.name + '）' + hSlot(hLo, 'r3') + ' / ' + hSlot(hLo, 'r6') + ' / ' + hSlot(hLo, 'r12') + ' / ' + hSlot(hLo, 'r24') + '（3/6/12/24 月）'
       },
       {
         k: '12 月胜率（表格最后一列）· 样本（表格第 2 列）',
         m: '胜率 = 该档样本中未来 12 个月上涨的月份占比；样本 = 该档包含的月份数，样本越少（如 < 12 个月）该格越不可信。',
+        v: pill('mid', '胜率参考'),
         c: '最高档胜率 ' + (hHi.win12 === null ? '—' : f2(hHi.win12, 0) + '%') + '（' + hHi.n + ' 月）· 最低档 ' +
           (hLo.win12 === null ? '—' : f2(hLo.win12, 0) + '%') + '（' + hLo.n + ' 月）'
       },
       {
         k: '期限越长，信号越明显吗？',
         m: '同一批月份按不同持有期统计：若 3 → 12 → 24 月收益随期限拉长而放大，说明利差更像中长期估值信号；若各期限方向打架，则只能当位置参考。',
+        v: pill('mid', mono ? '中长期信号' : '位置参考'),
         c: mono ? '期限越长收益越放大（3 月 ' + hSlot(hHi, 'r3') + ' → 24 月 ' + hSlot(hHi, 'r24') + '）→ 中长期估值信号'
           : '各期限不单调 → 只当位置参考'
       },
       {
         k: '为什么和「配置建议」页那张回测图数字可能不同',
         m: '两页都是同一份月度序列的同口径粗检验：配置建议页固定看未来 12 个月，分档相同但窗口起点略不同（按当前页面指数与起始规则）；本页把 3/6/12/24 个月并排比较。',
+        v: pill('mid', '非样本外'),
         c: '有效样本 ' + out.length + ' 个月，重叠且不足 10 年 → 非样本外验证'
       }
     ]);
@@ -1393,26 +1457,31 @@
     var modeBin = bins.reduce(function (a, b) { return b.n > a.n ? b : a; }, bins[0]);
     var curBin = bins.filter(function (b) { return ce >= b.a && ce < b.b; })[0] || bins[bins.length - 1];
     var minE = Math.min.apply(null, erps), maxE = Math.max.apply(null, erps);
+    var dv = buyVerdict(key, ce, entryAssessment(key, 0));
     setGuide('dist-read', [
       {
         k: '每根柱 = 落在该 0.5% 区间的月数（最高柱 ' + f2(modeBin.a, 1) + '~' + f2(modeBin.b, 1) + '%，' + modeBin.n + ' 个月）',
         m: '全样本 ' + s.length + ' 个月里，ERP 落在该区间（如 6.5~7.0%）的月份个数；柱越高，说明利差越常待在这个水平。',
+        v: dv,
         c: '最高柱仅占 ' + f2(modeBin.n / s.length * 100, 0) + '% 月份 → 利差随周期漂移'
       },
       {
         k: '标亮的柱「当前 ' + f2(ce) + '%」',
         m: '当前 ERP 所在的那根柱被单独标亮并写上当前值，用来对照「现在这个水平在历史上常见还是罕见」。',
+        v: dv,
         c: '该区间历史 ' + curBin.n + ' 个月（' + f2(curBin.n / s.length * 100, 0) + '%）· 全样本分位 ' + f2(pctH, 1) + '% → ' +
           (pctH >= 80 ? '偏高（便宜）时段' : pctH <= 20 ? '偏低（贵）时段' : '中间时段')
       },
       {
         k: '分布两端：最低 <b>' + f2(minE) + '%</b> · 最高 <b>' + f2(maxE) + '%</b>',
         m: '左右两端的矮柱是历史上少见的极端利差。极端说明「偏离常态」，但不说明会立刻回归——极端可以持续，也可以更极端。',
+        v: dv,
         c: '距历史最高 ' + f2(maxE - ce) + ' pp · 距最低 ' + f2(ce - minE) + ' pp'
       },
       {
         k: '横轴 / 纵轴怎么读',
         m: '横轴是 ERP 取值（%），每格 0.5 个百分点；纵轴是该取值区间出现的月份数。数据含实时点（若有）：当前月按实时点位 × 锚点 PE 计算。',
+        v: pill('mid', '样本有限'),
         c: '仅 ' + s.length + ' 个月样本 → 只看是否极端，不外推'
       }
     ]);
