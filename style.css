@@ -1391,7 +1391,7 @@ main{width:min(100%,1600px);max-width:1600px;margin:0 auto;padding:28px clamp(18
 .rg-m{font-size:11.5px;color:var(--ink3);line-height:1.7}
 .rg-m b{color:var(--ink2);font-weight:600}
 .rg-c{font-size:11.5px;color:var(--ink2);line-height:1.7;border-top:1px dashed var(--line);padding-top:6px;margin-top:1px}
-.rg-c b{color:var(--ink);font-weight:600}
+.rg-c b{color:var(--acc);font-weight:700}
 .rg-c .rg-tag{display:inline-block;margin-right:6px;padding:0 5px;border-radius:4px;font-size:10px;font-weight:700;
   font-style:normal;line-height:16px;color:var(--acc);background:var(--accl);border:1px solid var(--line);
   vertical-align:1px;letter-spacing:.5px;white-space:nowrap}
