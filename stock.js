@@ -1068,7 +1068,7 @@
       '<div class="sa-dims-wrap">' +
       '<div class="sa-dims-list">' + dimBarsHtml(A) + '</div>' +
       '<div id="sa-radar" class="sa-radar"></div>' +
-      '</div></div>';
+      '</div><div id="sa-dims-read"></div></div>';
 
     var valCard =
       '<div class="card sa-panel">' +
@@ -1210,12 +1210,69 @@
       '<div id="sa-intent" class="sa-intent"><p class="sa-muted">正在分析逐笔方向…</p></div>' +
       '</div>';
 
-    return head + fundId + decisionCard + dimCard +
+    return head + fundId + decisionCard + '<div id="sa-dec-read"></div>' + dimCard +
       '<div class="sa-grid2">' + valCard + finCard + '</div>' +
       '<div class="sa-grid2">' + growCard + techCard + '</div>' +
       '<div class="sa-grid2">' + fundCard + riskCard + '</div>' +
       intentCard +
       priceCard + prosCons + klineCard + finTable + fundFull + note;
+  }
+
+  /* ================= 读数解读：决策卡 / 六维体检 ================= */
+  var DIM_MEAN = {
+    d1: '按 PE / PB 在近 5 年日频序列里的分位打分，并参考 PEG 与行业平均 PE；分越高越便宜。',
+    d2: '按 ROE、毛利率、净利率、扣非占比、经营现金流 / 净利打分；分越高利润越扎实。',
+    d3: '按营收、净利、扣非同比增速与近 4 期趋势打分；分越高增长越强、越稳定。',
+    d4: '按均线排列、股价位置、MACD、RSI、布林、量能打分；分越高趋势越强。',
+    d5: '按近 5 / 20 日主力净流入占流通市值比例与净流入天数打分；分越高主力越在买。',
+    d6: '按年化波动率、最大回撤、资产负债率、估值分位打分；分越高越安全（方向与其他维度相反）。'
+  };
+
+  function stockBuyPill(A) {
+    var k = A.verdict.key;
+    if (k === 'strong-buy' || k === 'buy') return EB_GUIDE.pill('yes', '适合买入');
+    if (k === 'hold') return EB_GUIDE.pill('wait', '暂不适合买入');
+    return EB_GUIDE.pill('no', '不适合买入');
+  }
+
+  function renderGuides(A) {
+    if (!window.EB_GUIDE) return;
+    var G = window.EB_GUIDE, act = ACT[A.verdict.key] || ACT.watch;
+    var bp = stockBuyPill(A);
+    var dec = [
+      {
+        k: '综合分 <b>' + f1(A.total) + '</b> · ' + A.verdict.label,
+        m: '六维按权重加总（估值 22 / 盈利 20 / 成长 13 / 技术 20 / 资金 10 / 风险 15），满分 100。' +
+          '档位：≥80 重仓研究、≥71 分批建仓、≥62 等回调、≥50 观望、≥38 减仓、<38 回避。',
+        v: bp,
+        c: '当前动作「' + act.t + '」：' + A.verdict.short
+      },
+      {
+        k: '建议仓位上限 <b>' + A.posCap + '%</b>',
+        m: '这只股票最多占总资产多少，由评级决定（买入 20% / 分批 12% / 等回调 6% / 观望及以下 0%）；是上限，不是必须买这么多。',
+        c: A.posCap > 0 ? '按上限 ' + A.posCap + '% 分批，首批约 ' + (A.posCap * 0.4).toFixed(0) + '%' : '上限 0% → 当前不参与'
+      },
+      {
+        k: '目标价 <b>' + (A.targetPrice ? f2(A.targetPrice) : '—') + '</b>' + (A.upside === null ? '' : ' · 空间 <b>' + sgn(A.upside, 1) + '%</b>'),
+        m: '目标价 = 较低者（PE 回到近 5 年中位对应价、近端技术压力位），是参考位不是预测价；潜在空间 = 目标价 ÷ 现价 − 1。',
+        c: A.targetPrice ? '到目标价还有 ' + sgn(A.upside, 1) + '%（' + (A.targetKind || '参考位') + '）' : '暂无高于现价 2% 的参考目标'
+      },
+      {
+        k: '止损位 <b>' + f2(A.stop) + '</b> · 下行 <b>' + f1(A.downside) + '%</b>',
+        m: '止损 = 最近支撑位下方 1.5%，且单笔亏损上限 10%；收盘跌破按纪律离场，不摊平。',
+        c: '跌破 ' + f2(A.stop) + '（' + f1(A.downside) + '%）离场，反弹到压力位是减仓参考'
+      }
+    ];
+    G.setGuide('sa-dec-read', dec, '决策卡上的每个数字是什么意思 · 直接告诉你适不适合买');
+
+    var dims = DIM_DEF.map(function (d) {
+      var v = A.dims[d.k];
+      var note = (A.dimNotes[d.k] && A.dimNotes[d.k][0]) ? '当前依据：' + A.dimNotes[d.k][0] + '。' : '';
+      var pv = v >= 70 ? G.pill('yes', '强项') : (v >= 50 ? G.pill('mid', '中性') : (v >= 35 ? G.pill('wait', '偏弱') : G.pill('no', '短板')));
+      var cj = v >= 70 ? '明显加分项' : (v >= 50 ? '中性，不拖后腿' : (v >= 35 ? '偏弱，拖一点后腿' : '明显短板，压低综合分'));
+      return { k: d.name + ' <b>' + f0(v) + '</b> 分 · 权重 ' + d.w + '%', m: DIM_MEAN[d.k] + note, v: pv, c: cj };
+    });
+    G.setGuide('sa-dims-read', dims, '六个分数各自代表什么 · 哪项加分、哪项拖后腿');
   }
 
   function renderFinTable(fin) {
@@ -1619,6 +1676,7 @@
     box.innerHTML = renderResult(A);
     box.hidden = false;
     drawCharts(A);
+    renderGuides(A);
     if (window.EB_FUND && typeof window.EB_FUND.load === 'function') {
       window.EB_FUND.load(code || A.quote.code, A);
     }

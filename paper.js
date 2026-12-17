@@ -488,6 +488,7 @@
       '<div class="pp-book-h"><div><h2>选股引擎账本</h2><p>候选卡「虚拟买入」开仓 · 建议买区 / 止损 / 双目标</p></div>' +
       '<span class="pp-book-n" data-n>—</span></div>' +
       '<div class="pp-book-kpis"></div>' +
+      '<div id="pp-picker-read"></div>' +
       '<div class="pp-book-table"></div>' +
       '</section>' +
       '<div class="pp-cols" id="pp-cols"></div>' +
@@ -606,6 +607,56 @@
       return '<div class="pp-kpi ' + tone + '"><i>' + label + '</i>' +
         '<b class="' + tone + '">' + val + '</b><em>' + esc(sub) + '</em></div>';
     }
+
+    if (src === 'picker' && window.EB_GUIDE) renderPaperGuide(st);
+  }
+
+  /* 账本 KPI 的含义 + 现在该怎么做 */
+  function renderPaperGuide(st) {
+    var G = window.EB_GUIDE;
+    var al = alertsOf(st) || [];
+    var hasStop = al.some(function (a) { return a.kind === 'stop'; });
+    var hasGoal = al.some(function (a) { return a.kind === 'goal'; });
+    var act, actPill;
+    if (!st.open.length) {
+      act = '当前空仓，等选股引擎给出「适合买入」标的再按计划开仓';
+      actPill = G.pill('mid', '空仓等待');
+    } else if (hasStop) {
+      act = '有持仓跌破或接近参考止损，先按纪律处理，不摊平';
+      actPill = G.pill('no', '先处理止损');
+    } else if (hasGoal) {
+      act = '有持仓达到参考目标，可按计划分批止盈';
+      actPill = G.pill('yes', '可分批止盈');
+    } else {
+      act = '没有触发止损 / 目标，按原计划持有并跟踪';
+      actPill = G.pill('yes', '继续持有');
+    }
+    var pfTxt = st.profitFactor == null ? '—' : (isFinite(st.profitFactor) ? fx(st.profitFactor, 2) : '∞');
+    G.setGuide('pp-picker-read', [
+      {
+        k: '浮动盈亏 <b>' + money(st.floatPnl) + '</b> · <b>' + pct(st.floatRet) + '</b>',
+        m: '持仓中股票按最新价算的未卖出盈亏；收益率 = 浮动盈亏 ÷ 持仓成本（' + money(st.cost) + '），今日 = 按今日涨跌幅估算。',
+        v: st.open.length ? (st.floatPnl > 0 ? G.pill('yes', '账面浮盈') : st.floatPnl < 0 ? G.pill('no', '账面浮亏') : G.pill('mid', '不赚不亏')) : G.pill('mid', '空仓'),
+        c: st.open.length ? st.open.length + ' 笔持仓，浮动 ' + money(st.floatPnl) + '（' + pct(st.floatRet) + '）' : '没有持仓，浮动盈亏为 0'
+      },
+      {
+        k: '已实现盈亏 <b>' + money(st.realized) + '</b> · <b>' + st.closed.length + '</b> 笔已平仓',
+        m: '已经平仓（手动或按纪律）的累计盈亏，是「落袋」的部分；不和浮动盈亏混在一起看。',
+        c: st.closed.length ? (st.realized > 0 ? '已平仓合计盈利 ' + money(st.realized) : st.realized < 0 ? '已平仓合计亏损 ' + money(st.realized) : '已平仓打平') : '还没有平仓记录'
+      },
+      {
+        k: '胜率 <b>' + (st.winRate == null ? '—' : fx(st.winRate, 0) + '%') + '</b> · 盈亏比 <b>' + pfTxt + '</b>',
+        m: '胜率 = 盈利平仓笔数 ÷ 已平仓笔数；盈亏比 = 平均每笔盈利 ÷ 平均每笔亏损，大于 1 才说明赚的时候比亏的时候大。两者要一起看，单看胜率会被小赚大亏骗。',
+        v: st.closed.length ? (st.closed.length < 5 ? G.pill('wait', '样本少') : G.pill('mid', '历史统计')) : G.pill('mid', '暂无数据'),
+        c: st.closed.length ? '胜率 ' + fx(st.winRate, 0) + '% · 盈亏比 ' + pfTxt + '（已平仓 ' + st.closed.length + ' 笔）' : '平仓后才有胜率与盈亏比'
+      },
+      {
+        k: '现在该怎么做',
+        m: '止损与双目标只是参考价，系统不会自动平仓；浮亏接近止损、或持有超过建议周期时，以纪律优先。',
+        v: actPill,
+        c: act
+      }
+    ], '账本数字是什么意思 · 现在该继续持有还是处理');
   }
 
   function renderAlerts(st) {

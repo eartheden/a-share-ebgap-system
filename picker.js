@@ -963,7 +963,48 @@
       '<span>建议仓位：' + cfg.pos + '　·　三档候选：短 ' + S.hzPicks.S.length + ' / 中 ' + S.hzPicks.M.length +
       ' / 长 ' + S.hzPicks.L.length + ' 只　·　数据时间 ' +
       (S.quoteDate || '') + ' ' + (S.quoteTime || '') + '（北京，指数时间）　·　行情覆盖 ' + (S.raw ? S.raw.length : 0) +
-      ' 只，通过任一档门槛 ' + (S.universe ? S.universe.length : 0) + ' 只</span></div>';
+      ' 只，通过任一档门槛 ' + (S.universe ? S.universe.length : 0) + ' 只</span></div>' +
+      '<div id="pk-state-read"></div>';
+    renderStateGuide(cfg, m);
+  }
+
+  /* 今日行情判定：每个数字的含义 + 今天该不该出手 */
+  function renderStateGuide(cfg, m) {
+    if (!window.EB_GUIDE) return;
+    var G = window.EB_GUIDE;
+    var regimePill = S.regimeKey === 'offense' ? G.pill('yes', '可出手')
+      : S.regimeKey === 'defense' ? G.pill('no', '以防守为主') : G.pill('wait', '轻仓精选');
+    var pnlEff = m.up > m.down ? '涨多跌少 → 赚钱效应偏强' : m.up < m.down ? '跌多涨少 → 赚钱效应偏弱' : '涨跌持平';
+    var amtCmp = m.prevAmt ? (m.amt > m.prevAmt ? '较上次放量 ' + fAmt(m.amt - m.prevAmt) : m.amt < m.prevAmt ? '较上次缩量 ' + fAmt(m.prevAmt - m.amt) : '与上次持平') : '首次抓取，下次才能比较放量 / 缩量';
+    G.setGuide('pk-state-read', [
+      {
+        k: '市场温度 <b>' + m.temp + '</b> / 100 · ' + cfg.label,
+        m: '0–100 的合成温度：由涨停数、涨跌家数比、炸板率、连板高度等一起算，用来决定今天该进攻还是防守。42 以下偏弱、64 以上偏强。',
+        v: regimePill,
+        c: '温度 ' + m.temp + ' → 策略「' + cfg.label + '」：' + cfg.note
+      },
+      {
+        k: '上涨 / 下跌 <b>' + m.up + ' / ' + m.down + '</b> · 涨停 / 跌停 <b>' + m.zt + ' / ' + m.dt + '</b>',
+        m: '涨跌家数是全市场赚钱效应的宽度；涨停 / 跌停按涨幅估算，涨停远多于跌停说明情绪偏暖，反之偏冷。',
+        c: pnlEff + ' · 涨停 ' + m.zt + ' 家 / 跌停 ' + m.dt + ' 家'
+      },
+      {
+        k: '样本成交 <b>' + fAmt(m.amt) + '</b>',
+        m: '本次抓取覆盖样本的成交额，对比上一次看量能是在放大还是萎缩；放量配合上涨才说明资金愿意进场。',
+        c: amtCmp
+      },
+      {
+        k: '今日仓位上沿 <b>' + cfg.pos + '</b>',
+        m: '策略按温度自动判定（也可手动锁定）：进攻 ≤80%、均衡 ≤50%、防守 ≤20%，这是上限不是必买量；单只上限也写在规则里。',
+        v: G.pill('mid', '仓位上限'),
+        c: '今天最多做到「' + cfg.label + '」对应的仓位上沿'
+      },
+      {
+        k: '三档候选 <b>短 ' + S.hzPicks.S.length + ' / 中 ' + S.hzPicks.M.length + ' / 长 ' + S.hzPicks.L.length + '</b> 只',
+        m: '短线看 1–5 日资金与量价、中线看 10–30 日趋势与估值、长线看 60–180 日质量与低估值；候选是过了门槛并按本档权重排序的结果。',
+        c: '只有出现候选、且置信度达标才按计划分批，没有候选就不硬凑'
+      }
+    ], '今日行情每个数字是什么意思 · 今天该不该出手');
   }
 
   function prevPickMap() {
@@ -1004,7 +1045,7 @@
           ' 分 · 同行业最多 ' + S.selection[k].cap + ' 只' : '等待数据') + '</span>' +
         '<button class="pk-mini" data-hz-go="' + k + '">查看名单 →</button></div>' +
         '</div>';
-    }).join('');
+    }).join('') + '<div id="pk-hz-read"></div>';
     box.querySelectorAll('[data-hz-go]').forEach(function (b) {
       b.addEventListener('click', function () {
         setHorizon(b.dataset.hzGo);
@@ -1012,6 +1053,22 @@
         if (t) t.scrollIntoView({ behavior: 'smooth', block: 'start' });
       });
     });
+    if (window.EB_GUIDE) {
+      var G = window.EB_GUIDE;
+      var items = HZ_ORDER.map(function (k) {
+        var hz = HZ[k], list = S.hzPicks[k] || [];
+        var avg = list.length ? list.reduce(function (a, b) { return a + b.total; }, 0) / list.length : null;
+        var fl = S.selection && S.selection[k] ? S.selection[k].floor : null;
+        return {
+          k: hz.label + '档 · 候选 <b>' + list.length + '</b> 只' + (avg === null ? '' : ' · 均分 <b>' + fx(avg, 1) + '</b>'),
+          m: hz.desc + ' 建议持有 ' + hz.window + '，' + hz.discipline + (fl ? ' 入选线 ' + fl + ' 分。' : ''),
+          c: list.length
+            ? '均分 ' + fx(avg, 1) + ' → ' + (avg >= (fl || 0) + 3 ? '整体质量高于门槛' : avg >= (fl || 0) ? '刚过门槛，只选前几名' : '低于门槛，宁缺勿滥')
+            : '本档暂无标的，不硬凑'
+        };
+      });
+      G.setGuide('pk-hz-read', items, '三档持有周期的分数与候选人数的含义');
+    }
   }
 
   function renderHzTabs() {
@@ -1034,6 +1091,16 @@
     /* 换档等于换一套选股逻辑：重算分数、名单、计划，并让 AI 复核按新口径重来 */
     compute();
     render();
+  }
+
+  /* 单只候选的直接结论：适合买入 / 暂不适合买入 / 不适合买入 */
+  function pickVerdict(k, s) {
+    var G = window.EB_GUIDE;
+    var floor = (S.selection && S.selection[k]) ? S.selection[k].floor : 0;
+    var risks = s.risks || [];
+    if (S.regimeKey === 'defense') return { k: 'wait', v: '暂不适合买入', w: '防守模式：仅轻仓试错，单只仓位从严' };
+    if (risks.length >= 2) return { k: 'wait', v: '暂不适合买入', w: '风险项 ' + risks.length + ' 条（见下方风险行），只放观察池' };
+    return { k: 'yes', v: '适合买入', w: '本档分 ' + fx(s.total, 1) + ' ≥ 入选线 ' + floor + '，按下方买区 / 止损 / 仓位计划分批' };
   }
 
   function renderTop() {
@@ -1085,6 +1152,10 @@
         '<b>' + fx(s.price, 2) + '</b><em class="' + upCls(s.pct) + '">' + signedPct(s.pct) + '</em>' +
         '<span class="' + (s.net >= 0 ? 'pk-up' : 'pk-down') + '">主力 ' + (s.net >= 0 ? '+' : '') + fAmt(s.net) + '</span>' +
         '</div>' +
+        (function () {
+          var pv = pickVerdict(k, s);
+          return '<div class="pk-verdict-row"><em class="rg-v ' + pv.k + '">' + pv.v + '</em><span>' + esc(pv.w) + '</span></div>';
+        })() +
         '<div class="pk-dims">' + dims + '</div>' +
         (S.ai && S.ai.byCode && S.ai.byCode[s.code]
           ? '<div class="pk-ai-line"><span class="ai-verdict ' + verdictCls(S.ai.byCode[s.code].verdict) + '">' +

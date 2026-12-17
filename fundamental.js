@@ -814,6 +814,33 @@
       '<div class="fa-score-body"><p class="fa-sum">' + esc(B.gradeText) + '</p>' +
       '<p>' + B.summaryBits.map(esc).join('；') + '。</p>' +
       '<div class="fa-bars">' + barHtml + '</div></div></div>';
+    if (window.EB_GUIDE) {
+      var G = window.EB_GUIDE;
+      var redN = B.flags.filter(function (x) { return x.level === 'red'; }).length;
+      var yelN = B.flags.filter(function (x) { return x.level === 'yellow'; }).length;
+      var grN = B.flags.filter(function (x) { return x.level !== 'red' && x.level !== 'yellow'; }).length;
+      var gv = B.grade === '扎实' ? G.pill('yes', '适合纳入观察池')
+        : B.grade === '优缺点分明' ? G.pill('wait', '需验证变量')
+          : G.pill('no', B.grade === '有明显短板' ? '不建议重仓' : '不适合买入');
+      p9 += G.readGuide([
+        {
+          k: '基本面评分 <b>' + f1(B.score) + '</b> · ' + esc(B.grade),
+          m: '独立于六维量化的第二套判断：业务清晰度 15 + 行业地位 25 + 成长可持续性 25 + 盈利质量 20 + 治理 15，满分 100；≥78 扎实、≥65 优缺点分明、≥50 有明显短板、<50 存在硬伤。',
+          v: gv,
+          c: esc(B.gradeText)
+        },
+        {
+          k: '结构性信号 <b>' + B.flags.length + '</b> 条 · 警示 <b>' + redN + '</b> / 留意 <b>' + yelN + '</b> / 正面 <b>' + grN + '</b>',
+          m: '自动检测净利率异常、净利爆发、毛利率跃升、单一业务集中、股东户数激增等结构性问题；「警示」需要优先核实，「留意」作为跟踪项。',
+          c: redN ? '有 ' + redN + ' 项警示 → 先查清再谈买入' : (yelN ? '无硬警示，' + yelN + ' 项留意持续跟踪' : '未检测到明显异常信号')
+        },
+        {
+          k: '这份评分怎么用',
+          m: '它专门识别「数字好看但结构脆弱」：量化模型给高估值分、但基本面出现红旗时，低 PE 可能是盈利处在周期高点造成的假象，不能直接当安全边际。',
+          c: '与上方六维量化冲突时，以基本面理由为准、量化分打折扣'
+        }
+      ], '基本面评分是什么意思 · 基本面能不能支撑买入') + '';
+    }
     p9 += '<div class="fa-cross"><h4>与六维量化结论的交叉验证</h4><ul>' +
       B.cross.map(function (x) { return '<li>' + esc(x) + '</li>'; }).join('') + '</ul></div>';
     p9 += '<p class="fa-footnote">基本面评分是独立于六维量化模型的第二套判断，权重为业务清晰度 15 / 行业地位 25 / 成长可持续性 25 / 盈利质量 20 / 治理 15。' +

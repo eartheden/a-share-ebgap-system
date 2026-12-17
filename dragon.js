@@ -56,8 +56,8 @@
         '<section class="dg-card dg-hold-card"><div class="dg-card-h">' +
         '<h2>我的龙头持仓 · 战绩</h2>' +
         '<span>账面模拟 · 选出的标的是否赚钱，先看这里</span></div>' +
-        '<div id="dg-hold" class="dg-hold"></div></section>' +
-        '<div class="dg-temp" id="dg-temp"></div>' +
+        '<div id="dg-hold" class="dg-hold"></div><div id="dg-hold-read"></div></section>' +
+        '<div class="dg-temp" id="dg-temp"></div><div id="dg-temp-read"></div>' +
         '<div class="dg-analog" id="dg-analog"></div>' +
         '<div class="dg-main">' +
         '<section class="dg-card dg-sec-card"><div class="dg-card-h">' +
@@ -264,6 +264,50 @@
         '<span>昨涨停今日 <b class="' + (y.avg_pct >= 0 ? 'up' : 'dn') + '">' +
           (y.ok ? pct(y.avg_pct) : '—') + '</b></span>' +
       '</div>';
+    paintTempGuide(ov, m, y, t, stage);
+  }
+
+  /* 情绪温度与市场宽度：每个数字是什么意思 + 今天打板能不能出手 */
+  function paintTempGuide(ov, m, y, t, stage) {
+    if (!window.EB_GUIDE) return;
+    var G = window.EB_GUIDE;
+    var stagePill = { '冰点': G.pill('wait', '轻仓试错'), '启动': G.pill('yes', '可小仓试错'),
+      '发酵': G.pill('yes', '跟随主线'), '高潮': G.pill('no', '只减不加'),
+      '过热': G.pill('no', '只减不加'), '退潮': G.pill('no', '空仓观望') }[stage] || G.pill('mid', '等待数据');
+    var br = m.broken_rate;
+    var brTxt = br == null ? '炸板率 —' : (br < 20 ? '封板稳（炸板率 ' + fx(br, 1) + '% 偏低）' : br > 40 ? '封板松动（炸板率 ' + fx(br, 1) + '% 偏高）' : '封板一般（炸板率 ' + fx(br, 1) + '%）');
+    var yTxt = !y.ok ? '昨涨停数据缺失'
+      : y.avg_pct >= 0 ? '接力有钱赚（昨涨停今日均 ' + pct(y.avg_pct) + '）'
+        : '接力亏钱（昨涨停今日均 ' + pct(y.avg_pct) + '），谨慎';
+    var items = [
+      {
+        k: '情绪温度 <b>' + (t == null ? '—' : fx(t, 1)) + '</b> · ' + stage,
+        m: '0–100 由涨停数、跌停数、炸板率、晋级率、连板高度合成；阶段顺序：冰点 → 启动 → 发酵 → 高潮 → 过热 → 退潮。',
+        v: stagePill,
+        c: stage + ' 阶段 → ' + (STAGE_TIP[stage] || '等待数据')
+      },
+      {
+        k: '涨停 <b class="up">' + (m.limit_up == null ? '—' : m.limit_up) + '</b> · 跌停 <b class="dn">' + (m.limit_down == null ? '—' : m.limit_down) + '</b> · 炸板率 <b>' + (br == null ? '—' : fx(br, 1) + '%') + '</b>',
+        m: '涨停 / 跌停家数是赚钱与亏钱效应；炸板率 = 封板后又打开的比例，越高说明封单越松动、次日溢价越不可靠。',
+        c: brTxt
+      },
+      {
+        k: '晋级率 <b>' + (ov.promotion == null ? '—' : fx(ov.promotion, 1) + '%') + '</b> · 昨涨停今日 <b>' + (y.ok ? pct(y.avg_pct) : '—') + '</b>',
+        m: '晋级率 = 昨日涨停今日继续涨停的比例，衡量接力资金愿不愿意高位接；「昨涨停今日」= 昨日涨停股今天的平均涨幅，正数才有溢价。',
+        c: yTxt
+      }
+    ];
+    var a = ov.analog || {};
+    if (a.ok && a.current) {
+      var c = a.current;
+      items.push({
+        k: '同景 <b>' + a.stage + ' 第 ' + a.streak + ' 天</b> · 历史 <b>' + c.n + '</b> 次',
+        m: '历史上出现同样的「阶段 + 连续第几天」之后，次日温度 / 涨停数的平均变化与升温概率；样本少于 2 次只作参考。',
+        v: c.up_rate >= 60 ? G.pill('yes', '次日偏暖') : c.up_rate <= 40 ? G.pill('no', '次日偏冷') : G.pill('mid', '次日中性'),
+        c: '升温概率 ' + fx(c.up_rate, 0) + '% · 次日温度 ' + (c.avg_temp_delta >= 0 ? '+' : '') + fx(c.avg_temp_delta, 1) + '（样本 ' + c.n + ' 次）'
+      });
+    }
+    G.setGuide('dg-temp-read', items, '温度与情绪指标是什么意思 · 今天打板能不能出手');
   }
 
   /* 同景矩阵：当前"阶段 + 连续第几天"在历史上对应什么样的次日。
@@ -706,7 +750,10 @@
           (S.showAllRisk ? '收起' : '展开全部 ' + risks.length + ' 只') + '</button></div>';
       }
     }
-    box.innerHTML = html;
+    box.innerHTML = html +
+      '<p class="foot-note">列含义：评分 = 题材、连板高度、封单、资金与位置加权（≥70 高 / 55–70 中 / <55 低）；' +
+      '连板 = 已连续涨停天数；封单 = 封板买单金额，后面的 1.5× 表示封单 ÷ 成交额，≥0.5× 才算封得实；' +
+      '主力资金 = 当日主力净流入（正为流入）；「涨停但主力净流出 / 炸板严重」一组不建议追。</p>';
   }
 
   /* ---------------- 我的龙头持仓 ----------------
@@ -782,6 +829,8 @@
         '</div>' +
         '<p class="dg-empty">龙头战法账本还是空的。从候选清单点「虚拟买入」，' +
         '下单那一刻的连板、封单、炸板与涨停原因会一起冻结在这里，和选股引擎账本互不干扰。</p>';
+      var emptyRead = $('dg-hold-read');
+      if (emptyRead) emptyRead.innerHTML = '';
       return;
     }
     var st = holdStats(rows);
@@ -818,6 +867,32 @@
         '首板 ' + board1 + ' · 2板 ' + board2 + ' · 3板+ ' + board3,
         'cyan', rows.length ? board3 / rows.length * 100 : 0) +
       '</div>';
+
+    if (window.EB_GUIDE) {
+      var G = window.EB_GUIDE;
+      var pfTxt = st.pf == null ? '—' : (isFinite(st.pf) ? fx(st.pf, 2) + ' : 1' : '∞');
+      var actionV = st.small ? G.pill('mid', '样本不足') : st.total > 0 ? G.pill('yes', '可按纪律继续') : G.pill('no', '暂停，先复盘');
+      G.setGuide('dg-hold-read', [
+        {
+          k: '胜率 <b>' + (st.winRate == null ? '—' : fx(st.winRate, 0) + '%') + '</b> · 盈亏比 <b>' + pfTxt + '</b>',
+          m: '胜率 = 盈利平仓笔数 ÷ 已平仓笔数（持平不算胜），样本不足 5 笔时波动很大；盈亏比 = 平均每笔盈利 ÷ 平均每笔亏损，大于 1 才说明赚的比亏的多。',
+          v: st.small ? G.pill('wait', '样本少') : G.pill('mid', '历史统计'),
+          c: st.wins + ' 胜 / ' + st.losses + ' 负' + (st.flat ? ' / ' + st.flat + ' 平' : '') + '，均盈 ' + (st.avgWin == null ? '—' : money(st.avgWin)) + ' · 均亏 ' + (st.avgLoss == null ? '—' : money(st.avgLoss))
+        },
+        {
+          k: '累计净盈亏 <b>' + money(st.total) + '</b>',
+          m: '账面总盈亏 = 持仓浮动盈亏（按最新价） + 已平仓已实现盈亏；只统计龙头战法账本，不含选股引擎账本。',
+          v: st.total > 0 ? G.pill('yes', '账面盈利') : st.total < 0 ? G.pill('no', '账面亏损') : G.pill('mid', '打平'),
+          c: '浮动 ' + money(st.floatPnl) + ' + 已实现 ' + money(st.realized)
+        },
+        {
+          k: '现在该怎么做',
+          m: '打板是短线情绪交易：亏损单不摊平，账户连亏或样本太少时应先停手复盘，而不是加大仓位翻本。',
+          v: actionV,
+          c: st.small ? '成交样本不足 5 笔，战绩还不能当结论' : (st.total > 0 ? '账面为正，按原有纪律与仓位继续' : '账面为负，先暂停并复盘选股与止损执行')
+        }
+      ], '龙头战绩每个数字是什么意思 · 现在该不该继续打板');
+    }
 
     function m(t, k) { return t.meta && t.meta[k] != null ? t.meta[k] : null; }
     function cell(t) {
