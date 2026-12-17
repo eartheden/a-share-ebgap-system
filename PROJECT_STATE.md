@@ -1,8 +1,17 @@
 # PROJECT_STATE · A股股债利差系统
 
-> 更新：2026-12-17 20:3x
+> 更新：2026-12-17 20:25
 > 当前档位：单兵档（第三轮：图表数值「读数解读」层）
-> 当前阶段：已提交并推送 GitHub；本地服务已重启生效
+> 当前阶段：已提交并推送 GitHub；本地服务已重启；**云端已重新部署（链接不变）**
+
+## 云端重新部署（2026-12-17 20:23）
+用户要求「服务器要更新一下」——云端此前仍停在 12-14 版本（app.js v29 / style.css v27 / data.js v2）。
+- 重建部署包 `/tmp/ebgap-cloud-deploy`（32 文件，2.0M，仅运行时 + 静态资源，无 db/测试/证据/文档/脚本），本地 8911 端口冒烟通过。
+- `workbuddy_sites_deploy` 覆盖发布成功（verified=true），链接不变：
+  https://wbapp-jxfkasriqg0uorvduk2ntz.app.workbuddy.host/?sharecode=FLPB66BHQE
+- 线上实测：首页 200；`app.js?v=31`、`style.css?v=29`、`data.js?v=3`（updatedAt 2026-12-17）；页面含 `data-stale`、`curve-read`；`app.js` 含 readGuide/setGuide/renderStale；`/api/auth/me` 200、受保护接口 401、错误登录正常返回。
+- 网关行为：响应头保留 `Referrer-Policy: same-origin`、`X-Content-Type-Options: nosniff`，`X-Frame-Options` 被云端网关剥离（本机直连可见），如需防点击劫持需靠 CSP frame-ancestors（未加）。
+- 云端数据文件带的是 12-17 自动更新后的 `data.js`（10Y 1.5018%、ERP 6.08% 口径）。
 
 ## 图表读数解读（2026-12-17）：每个图上的数字都给出「含义 + 结论」
 
