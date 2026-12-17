@@ -1376,3 +1376,26 @@ main{width:min(100%,1600px);max-width:1600px;margin:0 auto;padding:28px clamp(18
 .stale-bar b{color:var(--warn);font-weight:700;white-space:nowrap}
 .stale-bar code{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:11.5px;color:var(--ink);
   background:var(--card);border:1px solid var(--line);border-radius:5px;padding:1px 5px}
+
+/* ---------- 读数解读：图上数字 → 含义 → 结论（app.js readGuide 渲染） ---------- */
+.read-guide{margin-top:14px;padding:13px 15px 14px;border:1px solid var(--line);border-radius:10px;background:var(--line2)}
+.rg-title{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 10px;font-size:12.5px;font-weight:700;
+  color:var(--ink);letter-spacing:.3px;margin-bottom:10px}
+.rg-title:before{content:"";width:3px;height:12px;border-radius:2px;background:var(--acc);align-self:center}
+.rg-title span{font-size:11px;font-weight:400;color:var(--ink3)}
+.rg-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:10px}
+.rg-item{background:var(--card);border:1px solid var(--line);border-left:3px solid var(--acc);border-radius:8px;
+  padding:9px 11px 10px;display:flex;flex-direction:column;gap:5px;min-width:0}
+.rg-k{font-size:12px;font-weight:600;color:var(--ink);line-height:1.55;word-break:break-word}
+.rg-k b{font-family:var(--mono);font-size:13.5px;color:var(--acc);font-weight:700;margin:0 1px}
+.rg-m{font-size:11.5px;color:var(--ink3);line-height:1.7}
+.rg-m b{color:var(--ink2);font-weight:600}
+.rg-c{font-size:11.5px;color:var(--ink2);line-height:1.7;border-top:1px dashed var(--line);padding-top:6px;margin-top:1px}
+.rg-c b{color:var(--ink);font-weight:600}
+.rg-c .rg-tag{display:inline-block;margin-right:6px;padding:0 5px;border-radius:4px;font-size:10px;font-weight:700;
+  font-style:normal;line-height:16px;color:var(--acc);background:var(--accl);border:1px solid var(--line);
+  vertical-align:1px;letter-spacing:.5px;white-space:nowrap}
+@media(max-width:620px){
+  .read-guide{padding:11px 11px 12px}
+  .rg-grid{grid-template-columns:1fr}
+}

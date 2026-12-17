@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>A股股债利差系统 · Equity Bond Gap Terminal</title>
-<link rel="stylesheet" href="style.css?v=28">
+<link rel="stylesheet" href="style.css?v=29">
 <link rel="stylesheet" href="dragon.css?v=15">
 <link rel="stylesheet" href="paper.css?v=9">
 <link rel="stylesheet" href="kline.css?v=5">
@@ -82,6 +82,7 @@
       <div class="sig" id="h-sig">—</div>
     </div>
   </div>
+  <div id="hero-read"></div>
 
   <div class="card entry-card" id="entry-overview">
     <div class="card-h"><div><span class="eyebrow">ALLOCATION CHECK · 10Y ERP</span><h2>五指数建仓判断</h2></div><span class="hint">相对估值信号，不是短线预测</span></div>
@@ -94,6 +95,7 @@
   <div class="card" id="spark-card">
     <div class="card-h"><h2 id="spark-title">利差走势</h2><span class="hint" id="spark-hint"></span></div>
     <div id="chart-spark" class="chart" style="height:180px"></div>
+    <div id="spark-read"></div>
   </div>
 
   <div class="card" id="attrib-card">
@@ -102,10 +104,12 @@
   </div>
 
   <div class="grid5" id="cards"></div>
+  <p class="foot-note" id="cards-note">指数卡片数值含义：<b>ERP</b> = 盈利收益率 − 10Y 国债，越高说明该指数相对债券越便宜；<b>分位</b> = 当前 ERP 在该指数自己近 10 年 120 个月里的位置（80% 以上为高分位）；<b>PE(TTM)</b> = 总市值 ÷ 近 12 个月盈利，越低越便宜；<b>股息率</b> = 近 12 个月分红 ÷ 市值，越高现金回报越厚；<b>点位</b> = 指数收盘点数，只作涨跌对照，不参与 ERP 计算。</p>
 
   <div class="card">
     <div class="card-h"><h2>五个指数的利差分位对照</h2><span class="hint">同一时点，同一种利率，结论完全不同</span></div>
     <div id="chart-rank" class="chart" style="height:300px"></div>
+    <div id="rank-read"></div>
     <p class="foot-note">分位以每个指数自己的历史数据计算。比较指数时，请同时查看利差绝对值和各自的历史分位。</p>
   </div>
 </section>
@@ -140,16 +144,19 @@
   <div class="card">
     <div class="card-h"><h2 id="curve-title">沪深300 股权风险溢价</h2><span class="hint" id="curve-hint"></span></div>
     <div id="chart-curve" class="chart" style="height:420px"></div>
+    <div id="curve-read"></div>
   </div>
 
   <div class="card">
     <div class="card-h"><h2>拆开看：分子端与分母端</h2><span class="hint">堆叠带图。红色带 = 10年期国债收益率，蓝色带 = 利差，蓝带高度就是 ERP；两条线的总高度 = 盈利收益率 1/PE。</span></div>
     <div id="chart-decomp" class="chart" style="height:300px"></div>
+    <div id="decomp-read"></div>
   </div>
 
   <div class="card">
     <div class="card-h"><h2>最近 12 期读数</h2><button class="btn" id="btn-csv">导出 CSV</button></div>
     <div class="tablewrap"><table class="tbl" id="tbl-recent"></table></div>
+    <p class="foot-note">列含义：指数点位、PE(TTM)、10Y 国债是原始输入；盈利收益率 = 100 ÷ PE；ERP = 盈利收益率 − 10Y 国债；窗口分位 = 该月 ERP 在所选窗口所有月份中的位置（80% = 比窗口内 80% 的月份都便宜）。按时间倒序，最新在上。</p>
   </div>
 </section>
 
@@ -172,10 +179,12 @@
     <div class="card">
       <div class="card-h"><h2>当前信号</h2></div>
       <div id="sig-out"></div>
+      <div id="sig-read"></div>
     </div>
     <div class="card">
       <div class="card-h"><h2>多窗口分位</h2><span class="hint">同一读数，窗口不同结论可能相反</span></div>
       <div id="win-tbl"></div>
+      <p class="foot-note">同一读数（同一个 ERP）放回长度不同的历史里排队，分位就不同：3 年只看最近一轮周期，10 年 / 全样本更平滑。几个窗口结论打架时，以 10 年为主，其余作参考，不要挑最顺眼的窗口。</p>
     </div>
   </div>
 
@@ -187,6 +196,7 @@
   <div class="card">
     <div class="card-h"><h2>全指数 × 全窗口分位矩阵</h2></div>
     <div class="tablewrap"><table class="tbl" id="tbl-matrix"></table></div>
+    <p class="foot-note">矩阵读法：每行是一个指数、每列是一种窗口下的当前分位；同一行各列差得越多，说明「贵还是便宜」越取决于你选的历史长度。最后一列按 10 年分位给出信号。</p>
   </div>
 </section>
 
@@ -215,12 +225,14 @@
     <div class="card">
       <div class="card-h"><h2>仓位刻度尺</h2><span class="hint">分位 → 权益仓位</span></div>
       <div id="chart-alloc" class="chart" style="height:300px"></div>
+      <div id="alloc-read"></div>
     </div>
   </div>
 
   <div class="card">
     <div class="card-h"><h2>历史检验：分位 → 未来 12 个月收益</h2><span class="hint" id="bt-hint"></span></div>
     <div id="chart-bt" class="chart" style="height:320px"></div>
+    <div id="bt-read"></div>
     <div class="tablewrap"><table class="tbl" id="tbl-bt"></table></div>
   </div>
 
@@ -331,6 +343,7 @@
   <div class="card">
     <div class="card-h"><h2 id="hist-curve-title">沪深300 ERP 全景与关键时点</h2><span class="hint">标注六次经典底部/顶部，虚线为均值与±1σ</span></div>
     <div id="chart-hist-curve" class="chart" style="height:380px"></div>
+    <div id="histcurve-read"></div>
   </div>
 
   <!-- 经典时段详细复盘 -->
@@ -344,6 +357,7 @@
   <div class="card">
     <div class="card-h"><div><span class="eyebrow">QUANTILE → RETURN</span><h2>利差分位与未来收益映射</h2></div><span class="hint" id="hist-bt-hint"></span></div>
     <div id="chart-hist-bt" class="chart" style="height:320px"></div>
+    <div id="histbt-read"></div>
     <div class="tablewrap"><table class="tbl" id="tbl-hist-bt"></table></div>
     <p class="foot-note">基于真实月度序列的粗检验：每月末计算滚动分位（窗口最长 120 个月），统计其后 3 / 6 / 12 / 24 个月指数收益。指数收盘价取自东方财富月K，PE 取自蛋卷基金，均为真实数据；序列自 2016-11 起，样本量少于 10 年，结论需谨慎。</p>
   </div>
@@ -358,6 +372,7 @@
   <div class="card">
     <div class="card-h"><h2>ERP 极值分布</h2><span class="hint" id="hist-dist-hint"></span></div>
     <div id="chart-dist" class="chart" style="height:280px"></div>
+    <div id="dist-read"></div>
   </div>
 
   <!-- 教训与启示 -->
@@ -447,6 +462,6 @@
 <script src="paper.js?v=14"></script>
 <script src="dragon.js?v=15"></script>
 <script src="ai.js?v=7"></script>
-<script src="app.js?v=30"></script>
+<script src="app.js?v=31"></script>
 </body>
 </html>
