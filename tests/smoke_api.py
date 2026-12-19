@@ -21,6 +21,12 @@ CASES = [
     ('market/index', '/api/market/index', lambda j: 'data' in j, True),
     ('market/list', '/api/market/list?pn=1&pz=3', lambda j: 'data' in j, True),
     ('market/fundamentals', '/api/market/fundamentals', lambda j: len(j.get('rows', {})) > 1000, True),
+    ('market/infer', '/api/market/infer?profile=balanced',
+     lambda j: (j.get('ok') is True and len(j.get('picks') or []) >= 3
+                and len(((j.get('directions') or {}).get('industry') or [])) >= 8
+                and len(((j.get('directions') or {}).get('policy') or [])) >= 10
+                and all(x.get('verdict', {}).get('k') in ('yes', 'wait', 'no') for x in (j.get('picks') or []))
+                and all(0 <= x.get('scores', {}).get('total', -1) <= 100 for x in (j.get('picks') or []))), True),
     ('advice/evaluation', '/api/advice/evaluation?hz=S', lambda j: j.get('count') == 0 and j.get('days') == 5, True),
     ('market/limitup', '/api/market/limitup', lambda j: j.get('ok') is True, True),
     ('auth/login', '/api/auth/login', lambda j: j.get('ok') is True, False),

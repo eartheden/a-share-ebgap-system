@@ -39,6 +39,7 @@ PERMISSIONS = [
     ('view.paper', '虚拟持仓', 'view'),
     ('view.stock', '个股分析', 'view'),
     ('view.history', '历史复盘', 'view'),
+    ('view.infer', '未来推断', 'view'),
     ('view.limitup', '涨停地图', 'view'),
     ('view.dragon', '龙头战法', 'view'),
     ('view.admin', '会员管理', 'view'),
@@ -58,7 +59,7 @@ DEFAULT_ROLE_PERMS = {
     'admin': [p[0] for p in PERMISSIONS],
     'member': [
         'view.overview', 'view.curve', 'view.signal', 'view.alloc',
-        'view.pick', 'view.paper', 'view.stock', 'view.history', 'view.limitup', 'view.dragon',
+        'view.pick', 'view.paper', 'view.stock', 'view.history', 'view.infer', 'view.limitup', 'view.dragon',
         'api.market', 'api.stock', 'api.paper', 'api.advice', 'api.ai',
     ],
 }
@@ -140,7 +141,13 @@ def init_schema(conn):
             FOREIGN KEY(perm_code) REFERENCES permissions(code) ON DELETE CASCADE
         )''')
     # 播种权限点（INSERT OR IGNORE：新增权限码后重启即可自动补入，不覆盖已有）
+    # 记录本次「新增」的权限码：老库升级时按默认角色矩阵一次性授予，
+    # 之后管理员在会员管理页收回也不会在下次重启被重新授予。
+    existing_perms = {r['code'] for r in c.execute('SELECT code FROM permissions').fetchall()}
+    new_perms = []
     for code, name, module in PERMISSIONS:
+        if code not in existing_perms:
+            new_perms.append(code)
         c.execute('INSERT OR IGNORE INTO permissions(code,name,module) VALUES(?,?,?)',
                   (code, name, module))
     # 播种内置角色（admin / member），已存在则不覆盖用户改过的名字
@@ -155,6 +162,12 @@ def init_schema(conn):
             for perm in perms:
                 c.execute('INSERT OR IGNORE INTO role_permissions(role_code,perm_code) VALUES(?,?)',
                           (code, perm))
+    # 老库升级：本次新增的权限码，按默认角色矩阵授予内置角色（admin/member 各自按 DEFAULT_ROLE_PERMS）
+    for perm in new_perms:
+        for role, perms in DEFAULT_ROLE_PERMS.items():
+            if perm in perms:
+                c.execute('INSERT OR IGNORE INTO role_permissions(role_code,perm_code) VALUES(?,?)',
+                          (role, perm))
     # 给业务表补 user_id（老记录=0，登录后的普通用户看不到）
     # 仅在目标表已存在时才补列，避免空库首次初始化时报错
     existing_tables = {

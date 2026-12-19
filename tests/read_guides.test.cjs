@@ -37,6 +37,6 @@ test('解读样式与版本号已同步', () => {
   for (const cls of ['.read-guide', '.rg-grid', '.rg-item', '.rg-k', '.rg-m', '.rg-c', '.rg-tag', '.rg-v']) {
     assert.ok(css.includes(cls), 'style.css 缺少 ' + cls);
   }
-  assert.match(html, /style\.css\?v=32/);
+  assert.match(html, /style\.css\?v=33/);
   assert.match(html, /app\.js\?v=34/);
 });

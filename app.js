@@ -1612,6 +1612,19 @@
         v.dataset.built = '1';
       }
     },
+    infer: function () {
+      if (window.EB_AUTH && !window.EB_AUTH.me()) return;
+      if (window.EB_INFER && typeof window.EB_INFER.enter === 'function') {
+        window.EB_INFER.enter();
+        return;
+      }
+      var v = document.getElementById('v-infer');
+      if (v && !v.dataset.built) {
+        v.innerHTML = '<div class="card"><div class="card-h"><h2>未来推断脚本未加载</h2></div>' +
+          '<p class="foot-note">请确认 infer.js 与 index.html 在同一目录，然后刷新页面。</p></div>';
+        v.dataset.built = '1';
+      }
+    },
     admin: function () {
       if (window.EB_AUTH && EB_AUTH.renderAdmin) EB_AUTH.renderAdmin();
       else { var v = document.getElementById('v-admin'); if (v && !v.dataset.built) {

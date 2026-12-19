@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>A股股债利差系统 · Equity Bond Gap Terminal</title>
-<link rel="stylesheet" href="style.css?v=32">
+<link rel="stylesheet" href="style.css?v=33">
 <link rel="stylesheet" href="dragon.css?v=15">
 <link rel="stylesheet" href="paper.css?v=9">
 <link rel="stylesheet" href="kline.css?v=5">
@@ -34,6 +34,7 @@
     <button class="navi" data-v="stock" data-perm="view.stock"><i>07</i>个股分析</button>
     <button class="navi" data-v="history" data-perm="view.history"><i>08</i>历史复盘</button>
     <button class="navi" data-v="dragon" data-perm="view.dragon"><i>10</i>龙头战法</button>
+    <button class="navi" data-v="infer" data-perm="view.infer"><i>12</i>未来推断</button>
     <button class="navi navi-admin" data-v="admin" data-perm="view.admin" hidden><i>11</i>会员管理</button>
   </nav>
   <div class="user-bar" id="user-bar" hidden>
@@ -422,6 +423,40 @@
 <!-- ============ 10.5 龙头战法 ============ -->
 <section class="view" id="v-dragon"></section>
 
+<!-- ============ 12 未来推断（基本面 × 产业 × 政策） ============ -->
+<section class="view" id="v-infer">
+  <div class="vhead">
+    <h1>未来推断</h1>
+    <p class="sub">同一批全市场行情与最新财报，三条独立推断：<b>基本面推断</b>（盈利、现金流与估值能否延续）、<b>未来产业发展推断</b>（产业趋势是否被行业动能与资金确认）、<b>未来政治政策发展推断</b>（政策方向是否落到盈利与订单）。三条加权后给出推断个股、推断链与失效条件。</p>
+  </div>
+  <div id="inf-status" class="inf-status"></div>
+  <div class="card inf-card" id="inf-profile-card">
+    <div class="card-h"><h2>推断画像</h2><span class="hint">只改三项推断权重（基本面 / 产业 / 政策），不改底层打分公式</span></div>
+    <div id="inf-profiles" class="inf-profs"></div>
+    <div id="inf-read"></div>
+  </div>
+  <div class="card inf-card" id="inf-picks-card">
+    <div class="card-h"><h2>推断出的个股</h2><span class="hint" id="inf-picks-hint"></span></div>
+    <div id="inf-picks" class="inf-picks"></div>
+  </div>
+  <div class="card inf-card">
+    <div class="card-h"><h2>未来产业发展推断</h2><span class="hint">本地产业趋势知识库 × 行业温度/资金 × 个股行业地位</span></div>
+    <div id="inf-dirs-industry" class="inf-dirs"></div>
+  </div>
+  <div class="card inf-card">
+    <div class="card-h"><h2>未来政治政策发展推断</h2><span class="hint">政策方向知识库 × 趋势确认 × 盈利确认（附验证信号与失效条件）</span></div>
+    <div id="inf-dirs-policy" class="inf-dirs"></div>
+  </div>
+  <div class="card inf-card">
+    <div class="card-h"><h2>行业动能与资金温度</h2><span class="hint" id="inf-ind-hint"></span></div>
+    <div id="inf-industries" class="inf-ind-wrap"></div>
+  </div>
+  <div class="card inf-card" id="inf-notes-card">
+    <div class="card-h"><h2>口径、局限与知识库</h2><span class="hint" id="inf-kb-hint"></span></div>
+    <div id="inf-notes" class="inf-notes"></div>
+  </div>
+</section>
+
 <!-- ============ 10 会员管理（仅管理员） ============ -->
 <section class="view" id="v-admin"></section>
 
@@ -462,6 +497,7 @@
 <script src="picker.js?v=26"></script>
 <script src="paper.js?v=15"></script>
 <script src="dragon.js?v=16"></script>
+<script src="infer.js?v=1"></script>
 <script src="ai.js?v=7"></script>
 <script src="app.js?v=34"></script>
 </body>

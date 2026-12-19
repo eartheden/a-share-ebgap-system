@@ -294,6 +294,11 @@ class Handler(SimpleHTTPRequestHandler):
             try:
                 if self.path.split('?')[0] == '/api/market/fundamentals':
                     return self._json(picker_fundamentals())
+                if self.path.split('?')[0] == '/api/market/infer':
+                    try:
+                        return self._json(infer_payload(qs))
+                    except Exception as e:  # noqa: BLE001
+                        return self._json({'ok': False, 'error': '推断数据获取失败：%s' % e}, 502)
                 if self.path.startswith('/api/market/list'):
                     return self._json(market_list_payload(qs))
                 if self.path.startswith('/api/market/index'):
@@ -701,6 +706,9 @@ from market import *
 
 # 个股代理层已拆到 stock_proxy.py
 from stock_proxy import *
+
+# 未来推断引擎（基本面 × 产业 × 政策）
+from infer import infer_payload
 
 def main():
     port = DEFAULT_PORT

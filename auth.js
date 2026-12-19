@@ -178,6 +178,9 @@
       EB_PICKER.enter();
       if (window.EB_AI) EB_AI.mount();
     }
+    if (document.querySelector('#v-infer.on') && has('view.infer') && window.EB_INFER) {
+      EB_INFER.enter();
+    }
   }
 
   /* 登录后当前停留的视图可能没授权（HTML 默认停在总览），
