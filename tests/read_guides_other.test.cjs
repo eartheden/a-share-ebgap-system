@@ -40,6 +40,11 @@ test('每日选股：行情判定、三档总览与候选卡片有解读/判定'
   assert.match(picker, /class="pk-verdict-row"/);
   assert.match(picker, /适合买入/);
   assert.match(picker, /暂不适合买入/);
+  assert.match(picker, /仅限轻仓试错/);
+});
+
+test('防守模式判定与仓位不矛盾：不再写「暂不适合买入」', () => {
+  assert.match(picker, /S\.regimeKey === 'defense'.*仅限轻仓试错/);
 });
 
 test('推荐引擎持仓：账本 KPI 解读与动作结论', () => {

@@ -234,7 +234,7 @@
       '<div><span>10Y 国债</span><b>' + f2(a.o.bond, 3) + '%</b></div>' +
       '<div><span>指数适用度</span><b class="' + a.fit.cls + '">' + a.fit.level + '</b></div></div>' +
       '<div class="entry-explain"><b>为什么这么判断</b><p>' + a.why + '</p><p>' + a.next + '</p></div>' +
-      '<div class="entry-source-note">依据：该指数自身月度历史分位；建仓评估固定使用实际 10 年期国债 ERP，不随曲线页“利率中性化”切换。历史序列取自东方财富收盘价与蛋卷基金 PE（自 2016-11 起）。当前双阈值：ERP ≥ ' + S.thr.buy + '、盈利收益率分位 ≥ ' + S.thr.ey + '。</div>';
+      '<div class="entry-source-note">依据：该指数自身月度历史分位；建仓评估固定使用实际 10 年期国债 ERP，不随曲线页“利率中性化”切换。历史序列取自东方财富收盘价与蛋卷基金 PE（自 2016-12 起）。当前双阈值：ERP ≥ ' + S.thr.buy + '、盈利收益率分位 ≥ ' + S.thr.ey + '。</div>';
   }
 
   function renderEntryMatrix() {
@@ -542,15 +542,16 @@
           { yAxis: m, lineStyle: { color: C.ink3, type: 'dashed', width: 1.1 }, label: { formatter: '均值 ' + f2(m), position: 'insideStartTop', fontSize: 10, color: C.ink3 } },
           { yAxis: m + d, lineStyle: { color: C.ink4, type: 'dotted', width: 1 }, label: { formatter: '+1σ ' + f2(m + d), position: 'insideStartTop', fontSize: 10, color: C.ink4 } },
           { yAxis: m - d, lineStyle: { color: C.ink4, type: 'dotted', width: 1 }, label: { formatter: '−1σ ' + f2(m - d), position: 'insideStartBottom', fontSize: 10, color: C.ink4 } },
-          { yAxis: p80, lineStyle: { color: 'rgba(26,127,90,.55)', type: 'solid', width: 1 }, label: { formatter: '80分位 ' + f2(p80), position: 'insideEndTop', fontSize: 10, color: C.buy } },
-          { yAxis: p20, lineStyle: { color: 'rgba(192,68,42,.55)', type: 'solid', width: 1 }, label: { formatter: '20分位 ' + f2(p20), position: 'insideEndBottom', fontSize: 10, color: C.sell } }
+          { yAxis: p80, lineStyle: { color: 'rgba(192,68,42,.55)', type: 'solid', width: 1 }, label: { formatter: '80分位 ' + f2(p80), position: 'insideEndTop', fontSize: 10, color: C.buy } },
+          { yAxis: p20, lineStyle: { color: 'rgba(26,127,90,.55)', type: 'solid', width: 1 }, label: { formatter: '20分位 ' + f2(p20), position: 'insideEndBottom', fontSize: 10, color: C.sell } }
         ]
       },
       markPoint: {
         symbol: 'circle', symbolSize: 7, data: [{ coord: [xs.length - 1, ea[ea.length - 1]] }],
         itemStyle: { color: C.sell, borderColor: '#fff', borderWidth: 2 },
         label: {
-          show: true, position: 'left', offset: [-5, 0], fontSize: 11.5, fontWeight: 'bold', color: C.ink,
+          show: true, position: 'bottom', offset: [0, 6], fontSize: 11.5, fontWeight: 'bold', color: C.ink,
+          textBorderColor: '#0b1220', textBorderWidth: 3,
           formatter: f2(ea[ea.length - 1])
         }
       }
@@ -688,7 +689,7 @@
             : '±1σ 内（' + (eNow >= m ? '+' : '−') + f2(Math.abs(eNow - m) / d) + 'σ）→ 正常波动')
       },
       {
-        k: '80 分位线 <b>' + f2(p80) + '%</b>（绿线）',
+        k: '80 分位线 <b>' + f2(p80) + '%</b>（红线）',
         m: '窗口内只有 20% 的月份 ERP 高过这条线；同时它也是建仓判断页默认的「ERP 买入线」（80 分位，可在建仓提示页调整）。',
         v: cv,
         c: (ppNow >= 80 ? '已站上买入线（+' + f2(Math.max(0, eNow - p80)) + ' pp）→ 高分位观察区'
@@ -696,7 +697,7 @@
             : '距买入线还差 <b>' + f2(p80 - eNow) + ' pp</b> → 未触发'))
       },
       {
-        k: '20 分位线 <b>' + f2(p20) + '%</b>（红线）',
+        k: '20 分位线 <b>' + f2(p20) + '%</b>（绿线）',
         m: '窗口内只有 20% 的月份 ERP 低于这条线，代表偏贵的一侧（比默认的 40 分位卖出线更极端）。',
         v: cv,
         c: (ppNow <= 20 ? '已跌破 20 分位线 → 最贵 20% 时段'
@@ -987,7 +988,7 @@
       },
       {
         k: '仓位刻度尺这张图怎么看',
-        m: '横轴是分位（0–100），纵轴是对应的建议权益仓位（0–100%）；蓝线是换算关系，红虚线标出当前分位，蓝点 = 当前建议仓位。',
+        m: '横轴是分位（0–100），纵轴是对应的建议权益仓位（0–100%）；蓝线是换算关系，绿虚线标出当前分位，绿点 = 当前建议仓位。',
         v: aV,
         c: '当前分位 ' + f2(p, 1) + '% → 仓位 ' + f2(eq, 0) + '%'
       }
@@ -1183,8 +1184,8 @@
       { yAxis: m, lineStyle: { color: C.ink3, type: 'dashed', width: 1 }, label: { formatter: '均值 ' + f2(m), position: 'insideStartTop', fontSize: 10, color: C.ink3 } },
       { yAxis: m + d, lineStyle: { color: C.ink4, type: 'dotted', width: 1 }, label: { formatter: '+1σ', position: 'insideStartTop', fontSize: 10, color: C.ink4 } },
       { yAxis: m - d, lineStyle: { color: C.ink4, type: 'dotted', width: 1 }, label: { formatter: '−1σ', position: 'insideStartBottom', fontSize: 10, color: C.ink4 } },
-      { yAxis: p80, lineStyle: { color: 'rgba(24,116,95,.5)', width: 1 }, label: { formatter: '80分位', position: 'insideEndTop', fontSize: 10, color: C.buy } },
-      { yAxis: p20, lineStyle: { color: 'rgba(187,75,67,.5)', width: 1 }, label: { formatter: '20分位', position: 'insideEndBottom', fontSize: 10, color: C.sell } }
+      { yAxis: p80, lineStyle: { color: 'rgba(187,75,67,.5)', width: 1 }, label: { formatter: '80分位', position: 'insideEndTop', fontSize: 10, color: C.buy } },
+      { yAxis: p20, lineStyle: { color: 'rgba(24,116,95,.5)', width: 1 }, label: { formatter: '20分位', position: 'insideEndBottom', fontSize: 10, color: C.sell } }
     ];
     var markPoints = HIST_CASES.map(function (c) {
       var i = s.findIndex(function (o) { return o.d === c.date; });
@@ -1246,7 +1247,7 @@
       },
       {
         k: '图上六个图钉（2014-06、2015-06、2018-12、2020-03、2021-02、2024-02）',
-        m: '六个历史极值时点的 ERP 标注。其中 2014-06 与 2015-06 早于本站序列起点（2016-11），用的是公开资料快照，不参与这条曲线与分位计算。',
+        m: '六个历史极值时点的 ERP 标注。其中 2014-06 与 2015-06 早于本站序列起点（2016-12），用的是公开资料快照，不参与这条曲线与分位计算。',
         v: pill('mid', '仅作对照'),
         c: '极值 ≠ 立刻反转，信号可能提前或滞后数月。'
       },
@@ -1523,7 +1524,7 @@
     }).join('');
 
     var offNote = snap.live ? '' :
-      '<p class="hist-offnote">该时点早于本站数据起点（' + (D.meta && D.meta.startMonth ? D.meta.startMonth : '2016-11') +
+      '<p class="hist-offnote">该时点早于本站数据起点（' + (D.meta && D.meta.startMonth ? D.meta.startMonth : '2016-12') +
       '），点位与 PE 取自公开资料，不参与本站曲线与分位计算。收益为沪深300 口径。</p>';
 
     document.getElementById('hist-detail').innerHTML =
@@ -1815,13 +1816,9 @@
   /* 供其它模块跨视图跳转（paper.js 的「个股分析」「去选股引擎」） */
   window.EB_APP = { show: show };
 
-  /* ---------------- 启动 ---------------- */
-  syncCurrent();
-  updateSide();
-  var boot = location.hash.replace('#', '').split('=')[0];
-  show(RENDER[boot] ? boot : 'overview');
-
-  /* 实时行情就绪后重算并重绘当前页 */
+  /* ---------------- 启动 ----------------
+     先挂载实时行情层（同步给出锚点兜底值），再首屏渲染：
+     避免首屏把「最后一个月末值」当成当前值（会与页头锚点日期对不上）。 */
   if (window.EB_LIVE && typeof window.EB_LIVE.start === 'function') {
     window.EB_LIVE.start(function () {
       CACHE = {};
@@ -1833,4 +1830,8 @@
       }
     });
   }
+  syncCurrent();
+  updateSide();
+  var boot = location.hash.replace('#', '').split('=')[0];
+  show(RENDER[boot] ? boot : 'overview');
 })();

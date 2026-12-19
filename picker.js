@@ -1098,7 +1098,7 @@
     var G = window.EB_GUIDE;
     var floor = (S.selection && S.selection[k]) ? S.selection[k].floor : 0;
     var risks = s.risks || [];
-    if (S.regimeKey === 'defense') return { k: 'wait', v: '暂不适合买入', w: '防守模式：仅轻仓试错，单只仓位从严' };
+    if (S.regimeKey === 'defense') return { k: 'wait', v: '仅限轻仓试错', w: '防守模式：每档合计 ≤20%、单只 ≤8%，只在参考买区小仓试错并严格止损' };
     if (risks.length >= 2) return { k: 'wait', v: '暂不适合买入', w: '风险项 ' + risks.length + ' 条（见下方风险行），只放观察池' };
     return { k: 'yes', v: '适合买入', w: '本档分 ' + fx(s.total, 1) + ' ≥ 入选线 ' + floor + '，按下方买区 / 止损 / 仓位计划分批' };
   }

@@ -16,7 +16,7 @@
  *      避免把盘中价和上一日估值拼成一行。
  *   2) 当前值单独放在 meta.anchor：蛋卷 PE 的最新可得值 + 该 PE 日期对应的收盘价。
  *      前端用「实时价格 / 锚点价格」缩放得到盘中 PE，再算 ERP。
- *   3) 免费可靠的历史 PE 自 2016-11 起可得，故序列起点为 2016-11。
+ *   3) 历史序列取 PE 月末观测，首个月份为 2016-12（PE 周度数据最早只能取到 2016-11 末）。
  */
 
 import fs from 'node:fs';
@@ -322,7 +322,7 @@ async function main() {
     `   生成时间：${payload.meta.updatedAt}\n` +
     `   数据区间：${payload.meta.startMonth} ~ ${payload.meta.bondDate}（${payload.meta.months} 个月）\n` +
     '   当前锚点：meta.anchor（蛋卷 PE 日期 + 对应收盘价），前端用实时价格缩放。\n' +
-    '   说明：免费可靠的历史 PE 自 2016-11 起可得，故序列起点为 2016-11。*/\n' +
+    '   说明：历史序列取 PE 月末观测，首个月份为 2016-12（PE 周度数据最早只能取到 2016-11 末）。*/\n' +
     'window.EB_DATA = ' +
     JSON.stringify(payload) +
     ';\n';

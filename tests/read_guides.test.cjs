@@ -38,5 +38,5 @@ test('解读样式与版本号已同步', () => {
     assert.ok(css.includes(cls), 'style.css 缺少 ' + cls);
   }
   assert.match(html, /style\.css\?v=32/);
-  assert.match(html, /app\.js\?v=33/);
+  assert.match(html, /app\.js\?v=34/);
 });

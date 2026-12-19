@@ -201,7 +201,12 @@
 
   /* ---------------- 刷新 ---------------- */
   function refresh() {
-    if (window.EB_AUTH && !window.EB_AUTH.me()) return Promise.resolve();
+    if (window.EB_AUTH && !window.EB_AUTH.me()) {
+      /* 未登录不请求实时行情：用锚点兜底并标成「已收盘」，避免页面停在最后一个月末值 */
+      S.phase = 'closed';
+      S.points = buildFallbackPoints();
+      return Promise.resolve();
+    }
     if (S.phase === 'loading') return Promise.resolve();
     S.phase = 'loading';
     emit();
