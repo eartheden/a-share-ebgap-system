@@ -1,8 +1,17 @@
 # PROJECT_STATE · A股股债利差系统
 
-> 更新：2026-12-19 23:1x
+> 更新：2026-12-20 00:2x
 > 当前档位：单兵档（新模块「未来推断」：基本面 × 产业 × 政策 → 推断个股）
-> 当前阶段：已提交推送 GitHub（caa3f7d）· 本机 launchd 已重启生效 · 云端未重部署
+> 当前阶段：已提交推送 GitHub（70ed2c5）· 本机 launchd 生效 · **云端已重新部署**（12-19 23:xx 构建，含未来推断）
+
+## 云端重新部署（2026-12-20 00:1x）
+
+- 打包：`/tmp/ebgap-cloud-deploy`（36 文件 2.2M：11 个 Python 运行时含 `infer.py`/`infer_knowledge.py`、16 JS 含 `infer.js`、6 CSS（style.css v33）、index.html + favicon；无 db/测试/证据/文档/脚本）。
+- 本地包内冒烟（`HOST=127.0.0.1 PORT=8911 python3 server.py`）：首页 200、`style.css?v=33` / `infer.js?v=1` / `app.js?v=34`；注册+登录成功；已登录 `/api/market/infer?profile=balanced` → `ok:true`、12 只推断个股、9 产业 + 10 政策方向、首位兆易创新 89.7；验证后删除包内 `ebgap.db*` 与 `__pycache__`。
+- 部署：`workbuddy_sites_deploy`（appId `wbapp_JXfKaSrIqg0UORVDuk2NTz`，同 sandbox `d7b8fa9f7b984286b85679a834f817ac`，`userAskedToPublish=true`，`python3 server.py`，port 8899）→ `verified=true`，链接不变：https://wbapp-jxfkasriqg0uorvduk2ntz.app.workbuddy.host/?sharecode=FLPB66BHQE
+- 线上复核：首页 200 且含 `data-v="infer"`/`#v-infer`；`style.css?v=33`、`infer.js?v=1`(22547B 含 EB_INFER)、`picker.js?v=26`、`app.js?v=34`、`guide.js?v=1` 均 200；`data.js` `updatedAt 2026-12-18T07:12Z`、`bondLatest 1.4908`（12-17）；`/api/auth/me` 200（未登录 user null）；`/api/market/infer` 未登录 401「请先登录」。
+- 云端口径：云端 `ebgap.db` 在 sandbox 内单独存在（不随包上传）；本次未改 DB 结构，仅新增权限点 `view.infer`（首次启动 init_schema 自动补入并授予已有 admin/member；若云端为空库则首个注册用户成为管理员）。
+- 未验证：云端登录后的 `infer` 实际取数（需要云端账号，未新建测试账号以免占用管理员）。
 
 ## 新模块「未来推断」（2026-12-19 23:1x）
 
@@ -16,7 +25,7 @@
 - **GitHub 借鉴**：`feihuiwu123/fin-agent`（逻辑闭环：信号→推导→产业链映射→验证→建议 + 失效条件）、`jundizhou/easy-stock`（确定性量化 + 证据可追溯）、`zhysh3/a-share-monitor`（每个数字带来源/日期）→ 每条推断输出「数据 → 含义 → 结论」与「证伪条件」，知识库版本与基准日上屏；无机构级、长期维护的开源同类实现。
 - **验证**：Python 51 项（+12 `tests/test_infer.py`）、Node 24 项（+5 `tests/infer.test.cjs`；`read_guides.test.cjs` 样式版本断言同步 v33）、`tests/smoke_api.py` 22/22（新增 market/infer）；`tests/README.md` 与 `INFER_MODEL.md` 已补。
 - **生效**：已提交推送 `caa3f7d`；本机 `launchctl kickstart -k gui/$(id -u)/com.ebgap.server` 已重启（首页 200、`infer.js?v=1`、`style.css?v=33`、`/api/market/infer` 未登录 401、本地库 admin/member 已自动补 `view.infer`）。
-- **未做**：云端未重部署（仍 12-17 构建，无本模块；需用户明确要求后再覆盖发布）。
+- **云端**：2026-12-20 00:1x 用户要求「更新云端，重新部署」→ 重建 `/tmp/ebgap-cloud-deploy`（36 文件 2.2M，仅运行时 + 静态资源，无 db/测试/证据/文档/脚本），本地 8911 冒烟（页面 200、注册登录、`/api/market/infer` 返回 12 只、首位兆易创新 89.7）→ 覆盖发布 `verified=true`，链接不变。
 
 ## 第五轮复查（2026-12-19）：首屏口径 + 图表语义 + 防守判定
 
