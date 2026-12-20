@@ -1,8 +1,18 @@
 # PROJECT_STATE · A股股债利差系统
 
-> 更新：2026-12-20 00:2x
-> 当前档位：单兵档（新模块「未来推断」：基本面 × 产业 × 政策 → 推断个股）
-> 当前阶段：已提交推送 GitHub（70ed2c5）· 本机 launchd 生效 · **云端已重新部署**（12-19 23:xx 构建，含未来推断）
+> 更新：2026-12-20 20:1x
+> 当前档位：单兵档（云端 K 线 501 修复 + 云端库恢复）
+> 当前阶段：已提交推送 GitHub · 本机 launchd 生效 · 云端已重新部署（含本次修复）
+
+## 云端个股 K 线 501 修复（2026-12-20）
+
+- **现象**：云端 `#stock` 分析 002156 报「K 线接口不可达（东财与备用源均失败：Remote end closed connection without response / HTTP Error 501: Not Implemented）」。
+- **定位**：云端出口访问 `web.ifzq.gtimg.cn` 的 `fqkline/get` 间歇 501（同 URL 日线约 5/8 成功、周线 2/8；其余东财兜底、腾讯报价/分时/分钟K/逐笔均稳定）。东财 `push2his` 在云端始终不可达。
+- **修复**（`stock_proxy.py`）：`_tx_json_get()` 轮换 `ifzq.gtimg.cn` / `web.ifzq.gtimg.cn` / `proxy.finance.qq.com/ifzqgtimg` 三域名最多 4 次（短退避）；`_tencent_kline` 走该 helper，`_tencent_trends` 同；腾讯全挂时 `_sina_kline()` 末级兜底（新浪日/周/月 + 5/15/30/60 分钟，日周月按新浪 `qfq.js` 因子前复权、成交量股→手，不支持 1 分钟）。错误文案同时列东财/腾讯/新浪三因。
+- **测试**：`tests/test_core.py` 新增 `TestKlineResilience` 5 项（域名轮换重试、501 后成功、新浪解析+复权、payload 层降级、1 分钟报错）；Python 56 项 + Node 24 项全过。
+- **云端验证**：部署后线上实测日/周/月/5m/60m 共 21 次请求 21/21 成功（均腾讯源，~0.6–1.0s），修复前日线 5/8、周线 2/8。
+- **事故与恢复（必须记住）**：打包时若在 `/tmp/ebgap-cloud-deploy` 内冒烟会生成 `ebgap.db`，随包上传会覆盖云端库（本次把云端库清空）→ 用本地库一致快照 + `server.py _apply_db_restore()`（包内放 `restore_snapshot.bin`，启动前替换 `ebgap.db` 并消费掉该文件）恢复云端为本地 12-20 20:00 状态（admin id1、10 条模拟持仓、13 条建议）；云端旧登录态失效需重新登录，云端独有改动（快照后）未保留。
+- **教训**：① 云端部署包内绝不能带 `ebgap.db*`（冒烟请在包外或删掉 db 后再传）；② 以后改 `stock_proxy.py` 后部署并先测 `/api/stock/em?...kline` 日/周/月各 2 次。
 
 ## 云端重新部署（2026-12-20 00:1x）
 

@@ -248,5 +248,110 @@ class TestAiBaseValidate(unittest.TestCase):
                 validate_ai_base(bad)
 
 
+class _FakeResp:
+    def __init__(self, payload):
+        self._b = payload
+
+    def read(self):
+        return self._b
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+class TestKlineResilience(unittest.TestCase):
+    """K 线取数容错：云端访问腾讯 fqkline 间歇 501，必须换域名重试并能在腾讯全挂时切新浪。"""
+
+    def test_tx_json_rotates_hosts_on_501(self):
+        import urllib.error
+        import urllib.parse
+        from unittest.mock import patch
+        import stock_proxy
+        calls = []
+
+        def fake_urlopen(req, timeout=0):
+            calls.append(req.full_url)
+            if len(calls) < 3:
+                raise urllib.error.HTTPError(req.full_url, 501, 'Not Implemented', {}, None)
+            return _FakeResp(json.dumps({'code': 0, 'data': {}}).encode('utf-8'))
+
+        with patch.object(stock_proxy.urllib.request, 'urlopen', fake_urlopen), \
+             patch.object(stock_proxy.time, 'sleep', lambda *_: None):
+            j = stock_proxy._tx_json_get('/probe')
+        self.assertEqual(j['code'], 0)
+        self.assertEqual(len(calls), 3)
+        hosts = [urllib.parse.urlsplit(u).netloc for u in calls]
+        self.assertEqual(len(set(hosts)), 3, hosts)
+
+    def test_tencent_kline_retries_then_succeeds(self):
+        import urllib.error
+        from unittest.mock import patch
+        import stock_proxy
+        payload = {'code': 0, 'data': {'sz002156': {'qfqday': [
+            ['2026-12-18', '42.0', '43.0', '43.5', '41.5', '1000.000']]}}}
+        calls = []
+
+        def fake_urlopen(req, timeout=0):
+            calls.append(req.full_url)
+            if len(calls) == 1:
+                raise urllib.error.HTTPError(req.full_url, 501, 'Not Implemented', {}, None)
+            return _FakeResp(json.dumps(payload).encode('utf-8'))
+
+        with patch.object(stock_proxy.urllib.request, 'urlopen', fake_urlopen), \
+             patch.object(stock_proxy.time, 'sleep', lambda *_: None):
+            r = stock_proxy._tencent_kline('0.002156', lmt=5, fqt=1, klt=101)
+        self.assertEqual(r['data']['src'], 'tencent')
+        self.assertEqual(r['data']['klines'],
+                         ['2026-12-18,42.0,43.0,43.5,41.5,1000.000,,,,,'])
+        self.assertEqual(len(calls), 2)
+
+    def test_sina_kline_parses_and_adjusts(self):
+        from unittest.mock import patch
+        import stock_proxy
+        rows = [
+            {'day': '2025-06-03', 'open': '20.0', 'high': '22.0', 'low': '19.0',
+             'close': '21.0', 'volume': '123400'},
+            {'day': '2026-12-18 15:00:00', 'open': '9.0', 'high': '10.0', 'low': '8.5',
+             'close': '10.0', 'volume': '50000'},
+        ]
+        with patch.object(stock_proxy.urllib.request, 'urlopen',
+                          lambda *a, **k: _FakeResp(json.dumps(rows).encode('utf-8'))), \
+             patch.object(stock_proxy, '_sina_qfq_factors',
+                          return_value=[('2025-01-01', 2.0), ('2026-01-01', 1.0)]):
+            r = stock_proxy._sina_kline('0.002156', lmt=10, fqt=1, klt=101)
+        kl = r['data']['klines']
+        self.assertEqual(r['data']['src'], 'sina')
+        self.assertTrue(r['data']['adjusted'])
+        self.assertEqual(kl[0], '2025-06-03,10.000,10.500,11.000,9.500,1234,,,,,')
+        self.assertEqual(kl[1], '2026-12-18 15:00,9.000,10.000,10.000,8.500,500,,,,,')
+
+    def test_kline_falls_back_to_sina_when_tencent_fails(self):
+        import urllib.parse
+        from unittest.mock import patch
+        import stock_proxy
+        u = ('https://push2his.eastmoney.com/api/qt/stock/kline/get?secid=0.002156'
+             '&klt=101&fqt=1&lmt=10&_t=ut-fallback')
+        qs = 'u=' + urllib.parse.quote(u, safe='')
+        with patch.object(stock_proxy, '_http_cache', {}), \
+             patch.object(stock_proxy, '_upstream_get', side_effect=RuntimeError('east down')), \
+             patch.object(stock_proxy, '_tencent_kline', side_effect=RuntimeError('tx 501')), \
+             patch.object(stock_proxy, '_sina_kline',
+                          return_value={'rc': 0, 'data': {'src': 'sina', 'klines': []}}) as sn:
+            body, code = stock_proxy.stock_proxy_payload(qs)
+        self.assertEqual(code, 200)
+        self.assertEqual(json.loads(body)['data']['src'], 'sina')
+        self.assertTrue(sn.called)
+        kw = sn.call_args.kwargs
+        self.assertEqual((kw['klt'], kw['fqt'], kw['lmt']), (101, 1, 10))
+
+    def test_sina_unsupported_period_raises(self):
+        import stock_proxy
+        with self.assertRaises(ValueError):
+            stock_proxy._sina_kline('0.002156', lmt=10, fqt=1, klt=1)
+
+
 if __name__ == '__main__':
     unittest.main(verbosity=2)

@@ -710,6 +710,24 @@ from stock_proxy import *
 # 未来推断引擎（基本面 × 产业 × 政策）
 from infer import infer_payload
 
+
+def _apply_db_restore():
+    """运维用：部署包里带 restore_snapshot.bin 时，启动前用它整体替换当前库。
+
+    云端发布通道不会覆盖已有的 ebgap.db（数据库不随源码包更新），
+    需要把某份快照迁到云端时放这个文件即可；替换后立刻改名消费掉，不会重复覆盖。
+    """
+    seed = 'restore_snapshot.bin'
+    if not os.path.exists(seed):
+        return
+    for suf in ('', '-wal', '-shm'):
+        try:
+            os.remove(DB + suf)
+        except OSError:
+            pass
+    os.replace(seed, DB)
+    print('已从 restore_snapshot.bin 恢复数据库')
+
 def main():
     port = DEFAULT_PORT
     if '--port' in sys.argv:
@@ -729,6 +747,7 @@ def main():
     if env_port:
         port = int(env_port)
     host = env_host or ('0.0.0.0' if env_port else '127.0.0.1')
+    _apply_db_restore()
     db_init()
     try:
         srv = ThreadingHTTPServer((host, port), Handler)

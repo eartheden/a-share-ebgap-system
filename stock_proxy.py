@@ -272,11 +272,156 @@ def _kdate(s):
     return s
 
 
+# 云端（workbuddy.host 托管）访问腾讯 web.ifzq.gtimg.cn 的 fqkline 会间歇性
+# 返回 HTTP 501（同一条 URL 约 25%~60% 成功，本地正常），单次请求不可靠。
+# 三个域名返回同一份数据、走不同边缘，失败就换域名重试；全失败再切新浪。
+_TX_HOSTS = (
+    'https://ifzq.gtimg.cn',                # 裸域名：web.ifzq 的 mkline 会 301
+    'https://web.ifzq.gtimg.cn',
+    'https://proxy.finance.qq.com/ifzqgtimg',
+)
+_TX_TRIES = 4          # 每条请求最多尝试次数（轮换域名）
+_TX_RETRY_SLEEP = 0.12
+_SINA_RETRY_SLEEP = 0.15
+
+
+def _tx_json_get(path, timeout=8, attempts=_TX_TRIES):
+    """按 _TX_HOSTS 轮换请求腾讯 appstock JSON；单次失败换域名重试。"""
+    headers = {'Referer': 'https://gu.qq.com/', 'User-Agent': 'Mozilla/5.0'}
+    last = None
+    for i in range(max(1, attempts)):
+        host = _TX_HOSTS[i % len(_TX_HOSTS)]
+        try:
+            req = urllib.request.Request(host + path, headers=headers)
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                return json.loads(r.read().decode('utf-8', 'replace'))
+        except Exception as e:  # noqa: BLE001
+            last = e
+            if i + 1 < attempts:
+                time.sleep(_TX_RETRY_SLEEP * (i + 1))
+    raise last if last else RuntimeError('腾讯行情接口不可达')
+
+
+# 新浪 K 线兜底只在腾讯全部重试失败后使用：日/周/月 + 5/15/30/60 分钟。
+_SINA_KLINE_SCALES = {5: 5, 15: 15, 30: 30, 60: 60, 101: 240, 102: 1200, 103: 7200}
+_sina_qfq_cache = {}   # sym -> (ts, [(date, factor)], {date: factor})
+
+
+def _sina_qfq_factors(sym):
+    """新浪前复权因子：{复权基准日: 因子}，按因子日倒序从 qfq.js 取，缓存 6 小时。"""
+    hit = _sina_qfq_cache.get(sym)
+    if hit and hit[0] > time.time():
+        return hit[1]
+    url = 'https://finance.sina.com.cn/realstock/company/%s/qfq.js' % sym
+    req = urllib.request.Request(url, headers={
+        'Referer': 'https://finance.sina.com.cn/', 'User-Agent': 'Mozilla/5.0'})
+    with urllib.request.urlopen(req, timeout=6) as r:
+        text = r.read().decode('utf-8', 'replace')
+    m = re.search(r'\{.*\}', text, re.S)
+    if not m:
+        raise ValueError('新浪复权因子为空')
+    data = json.loads(m.group(0)).get('data') or []
+    pairs = sorted((str(e.get('d')), float(e.get('f') or 1)) for e in data if e.get('d'))
+    if not pairs:
+        raise ValueError('新浪复权因子为空')
+    _sina_qfq_cache[sym] = (time.time() + 21600, pairs)
+    return pairs
+
+
+def _sina_adj_factor(pairs, day):
+    """某一根 K 线（日期/时间）对应的复权因子：取 <= 该日的最新因子日。"""
+    import bisect
+    ds = [p[0] for p in pairs]
+    i = bisect.bisect_right(ds, day) - 1
+    return pairs[i][1] if i >= 0 else 1.0
+
+
+def _sina_period_start(day, back_days):
+    """周 K 的基准日回退到本周起点附近（除权日落在周末尾时仍用旧因子）。"""
+    import datetime as _dt
+    try:
+        d = _dt.date.fromisoformat(day[:10]) - _dt.timedelta(days=back_days)
+        return d.isoformat()
+    except ValueError:
+        return day
+
+
+def _sina_kline(secid, lmt=240, fqt=1, klt=101):
+    """新浪 K 线 → 东财 /api/qt/stock/kline/get 的 klines 结构（腾讯源全挂时的末级兜底）。"""
+    m = re.match(r'^([01])\.(\d{6})$', secid or '')
+    if not m:
+        raise ValueError('secid 无法解析')
+    sym = ('sh' if m.group(1) == '1' else 'sz') + m.group(2)
+    try:
+        klt = int(klt or 101)
+    except (TypeError, ValueError):
+        klt = 101
+    scale = _SINA_KLINE_SCALES.get(klt)
+    if not scale:
+        raise ValueError('新浪 K 线不支持该周期（klt=%s）' % klt)
+    n = max(1, min(1023, int(lmt or 240)))
+    url = ('https://money.finance.sina.com.cn/quotes_service/api/json_v2.php/'
+           'CN_MarketData.getKLineData?symbol=%s&scale=%d&ma=no&datalen=%d' % (sym, scale, n))
+    rows = None
+    last = None
+    for i in range(3):
+        try:
+            req = urllib.request.Request(url, headers={
+                'Referer': 'https://finance.sina.com.cn/', 'User-Agent': 'Mozilla/5.0'})
+            with urllib.request.urlopen(req, timeout=8) as r:
+                txt = r.read().decode('utf-8', 'replace').strip()
+            rows = json.loads(txt)
+            break
+        except Exception as e:  # noqa: BLE001
+            last = e
+            time.sleep(_SINA_RETRY_SLEEP * (i + 1))
+    if not rows:
+        raise last if last else ValueError('新浪 K 线返回为空')
+    # 日/周/月的前复权：新浪原始价 / 因子（与腾讯等比口径差异 <0.6%，仅兜底用）
+    pairs = None
+    if int(fqt or 0) == 1 and klt in (101, 102, 103):
+        try:
+            pairs = _sina_qfq_factors(sym)
+        except Exception:  # noqa: BLE001  因子拿不到就退回不复权，别让整条链路挂掉
+            pairs = None
+    klines = []
+    for row in rows:
+        try:
+            day = str(row.get('day') or '')
+            if len(day) >= 16 and ':' in day:
+                day = day[:16]
+            elif len(day) >= 10:
+                day = day[:10]
+            if not day:
+                continue
+            o, h, l, c = (float(row['open']), float(row['high']),
+                          float(row['low']), float(row['close']))
+            adj_day = day
+            if pairs and klt == 102:
+                adj_day = _sina_period_start(day, 6)
+            elif pairs and klt == 103:
+                adj_day = day[:8] + '01'
+            f = _sina_adj_factor(pairs, adj_day) if pairs else 1.0
+            if f and f != 1.0:
+                o, h, l, c = o / f, h / f, l / f, c / f
+            vol = float(row.get('volume') or 0) / 100.0   # 股 → 手（东财/腾讯口径）
+            klines.append(','.join([
+                day, '%.3f' % o, '%.3f' % c, '%.3f' % h, '%.3f' % l,
+                '%.0f' % round(vol), '', '', '', '', '']))
+        except (KeyError, TypeError, ValueError):
+            continue
+    if not klines:
+        raise ValueError('新浪 K 线返回为空（klt=%s）' % klt)
+    return {'rc': 0, 'data': {'code': m.group(2), 'klines': klines,
+                              'src': 'sina', 'klt': klt, 'adjusted': bool(pairs)}}
+
+
 def _tencent_kline(secid, lmt=240, fqt=1, klt=101):
     """腾讯 K 线 → 东财 /api/qt/stock/kline/get 的 klines 结构。
 
     klt: 1/5/15/30/60 分钟、101 日、102 周、103 月。
     分钟线不复权；日/周/月按 fqt=1 取前复权（qfqday/qfqweek/qfqmonth）。
+    云端偶发 501：_tx_json_get 内已轮换域名重试。
     """
     m = re.match(r'^([01])\.(\d{6})$', secid or '')
     if not m:
@@ -289,18 +434,14 @@ def _tencent_kline(secid, lmt=240, fqt=1, klt=101):
     kind, key, _fq = _T_KLINE_KINDS.get(klt, _T_KLINE_KINDS[101])
     n = max(1, min(1000, int(lmt or 240)))
     if kind == 'mkline':
-        # web.ifzq.gtimg.cn 的 mkline 在当前网络下握手会 EOF，用裸域名
-        url = 'https://ifzq.gtimg.cn/appstock/app/kline/mkline?param=%s,%s,,%d' % (sym, key, n)
+        path = '/appstock/app/kline/mkline?param=%s,%s,,%d' % (sym, key, n)
         data_key = key
     else:
         qfq = int(fqt or 0) == 1
         data_key = ('qfq' if qfq else '') + key
-        url = ('https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param=%s,%s,,,%d,%s'
-               % (sym, key, n, 'qfq' if qfq else ''))
-    req = urllib.request.Request(url, headers={
-        'Referer': 'https://gu.qq.com/', 'User-Agent': 'Mozilla/5.0'})
-    with urllib.request.urlopen(req, timeout=10) as r:
-        j = json.loads(r.read().decode('utf-8', 'replace'))
+        path = ('/appstock/app/fqkline/get?param=%s,%s,,,%d,%s'
+                % (sym, key, n, 'qfq' if qfq else ''))
+    j = _tx_json_get(path)
     node = (j.get('data') or {}).get(sym) or {}
     rows = node.get(data_key) or node.get(key) or []
     klines = []
@@ -327,11 +468,7 @@ def _tencent_trends(secid):
     if not m:
         raise ValueError('secid 无法解析')
     sym = ('sh' if m.group(1) == '1' else 'sz') + m.group(2)
-    url = 'https://web.ifzq.gtimg.cn/appstock/app/minute/query?code=' + sym
-    req = urllib.request.Request(url, headers={
-        'Referer': 'https://gu.qq.com/', 'User-Agent': 'Mozilla/5.0'})
-    with urllib.request.urlopen(req, timeout=10) as r:
-        j = json.loads(r.read().decode('utf-8', 'replace'))
+    j = _tx_json_get('/appstock/app/minute/query?code=' + sym)
     node = (j.get('data') or {}).get(sym) or {}
     qt = (node.get('qt') or {}).get(sym) or []
     try:
@@ -412,15 +549,21 @@ def stock_proxy_payload(qs):
             m_lmt = re.search(r'[?&]lmt=(\d+)', url)
             m_fqt = re.search(r'[?&]fqt=(\d+)', url)
             m_klt = re.search(r'[?&]klt=(\d+)', url)
+            kw = dict(
+                lmt=int(m_lmt.group(1)) if m_lmt else 240,
+                fqt=int(m_fqt.group(1)) if m_fqt else 1,
+                klt=int(m_klt.group(1)) if m_klt else 101,
+            )
+            sid = m_sid.group(1) if m_sid else ''
+            # 腾讯多域名重试都失败时，再用新浪 K 线兜底（前复权按新浪因子换算）
             try:
-                body = json.dumps(_tencent_kline(
-                    m_sid.group(1) if m_sid else '',
-                    lmt=int(m_lmt.group(1)) if m_lmt else 240,
-                    fqt=int(m_fqt.group(1)) if m_fqt else 1,
-                    klt=int(m_klt.group(1)) if m_klt else 101,
-                ), ensure_ascii=False).encode('utf-8')
+                body = json.dumps(_tencent_kline(sid, **kw), ensure_ascii=False).encode('utf-8')
             except Exception as e2:  # noqa: BLE001
-                return {'ok': False, 'error': 'K 线接口不可达（东财与备用源均失败：%s / %s）' % (e, e2)}, 502
+                try:
+                    body = json.dumps(_sina_kline(sid, **kw), ensure_ascii=False).encode('utf-8')
+                except Exception as e3:  # noqa: BLE001
+                    return {'ok': False, 'error': 'K 线接口不可达（东财与备用源均失败：%s / 腾讯：%s；新浪：%s）'
+                            % (e, e2, e3)}, 502
         elif '/api/qt/stock/trends2/get' in url:
             # 分时兜底：东财 trends2 与 push2his 同域，同样常被网络拦
             m = re.search(r'secid=([0-9]+\.[0-9]{6})', url)
